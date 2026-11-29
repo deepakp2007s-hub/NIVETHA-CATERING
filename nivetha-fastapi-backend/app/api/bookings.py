@@ -721,6 +721,7 @@ async def cancel_booking(
 # OWNER / ADMIN: GET BOOKINGS AT COLLECTION ROOT (PAGINATED)
 # ---------------------------------------------------------------------------
 
+@router.get("", summary="Get all bookings for owner or admin")
 @router.get("/", summary="Get all bookings for owner or admin")
 async def get_bookings_for_owner(
     status_filter: Optional[BookingStatus] = None,

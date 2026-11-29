@@ -18,7 +18,7 @@ analyzer:
     # Treat missing returns as a warning
     missing_return: warning
     # Ignore deprecation warnings during quick builds if needed
-    deprecated_member_use: info
+    deprecated_member_use: ignore
     prefer_single_quotes: ignore
     prefer_const_constructors: ignore
     always_declare_return_types: ignore

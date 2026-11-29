@@ -1,4 +1,3 @@
-
 import api from "./api";
 
 const validateNotificationId = (id) => {
@@ -14,6 +13,20 @@ const validateNotificationId = (id) => {
 };
 
 const notificationService = {
+  // REGISTER OWNER WEB FCM TOKEN
+  async registerToken(fcmToken, platform = "web") {
+    if (!fcmToken || typeof fcmToken !== "string" || !fcmToken.trim()) {
+      throw new Error("Valid FCM token is required.");
+    }
+
+    const response = await api.post("/notifications/register-token", {
+      fcm_token: fcmToken.trim(),
+      platform,
+    });
+
+    return response.data;
+  },
+
   // GET ALL NOTIFICATIONS
   async getAll(params = {}) {
     if (

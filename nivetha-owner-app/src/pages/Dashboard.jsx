@@ -15,7 +15,10 @@ import {
   Users,
 } from "lucide-react";
 import api from "../services/api";
-import { listenForegroundNotifications } from "../firebase/notifications";
+import {
+  listenForegroundNotifications,
+  registerOwnerFcmTokenWithBackend,
+} from "../firebase/notifications";
 import "./Dashboard.css";
 
 const getBookingList = (response) => {
@@ -125,7 +128,26 @@ export default function Dashboard() {
 
       setError("");
 
-      const response = await api.get("/bookings");
+      const endpoints = ["/bookings/owner/all", "/bookings/", "/bookings"];
+      let response = null;
+      let lastError = null;
+
+      for (const endpoint of endpoints) {
+        try {
+          response = await api.get(endpoint);
+          break;
+        } catch (err) {
+          lastError = err;
+          const code = err?.response?.status;
+          if (code !== 404 && code !== 405) {
+            throw err;
+          }
+        }
+      }
+
+      if (!response) {
+        throw lastError || new Error("Unable to load dashboard data.");
+      }
 
       setBookings(getBookingList(response));
     } catch (err) {
@@ -141,16 +163,35 @@ export default function Dashboard() {
   }, [loadBookings]);
 
   useEffect(() => {
-    const unsubscribe = listenForegroundNotifications((payload) => {
-      const title = payload?.notification?.title || "New Booking Update";
-      const body =
-        payload?.notification?.body ||
-        "A new catering booking activity arrived.";
-      setLiveAlert({ title, body });
-      loadBookings(true);
-    });
+    let active = true;
+    let unsubscribe = null;
+
+    const setupNotifications = async () => {
+      try {
+        const ownerToken = localStorage.getItem("ownerToken");
+        if (ownerToken) {
+          await registerOwnerFcmTokenWithBackend(ownerToken);
+        }
+      } catch (err) {
+        console.warn("Owner FCM token registration failed:", err);
+      }
+
+      if (!active) return;
+
+      unsubscribe = listenForegroundNotifications((payload) => {
+        const title = payload?.notification?.title || "New Booking Update";
+        const body =
+          payload?.notification?.body ||
+          "A new catering booking activity arrived.";
+        setLiveAlert({ title, body });
+        loadBookings(true);
+      });
+    };
+
+    setupNotifications();
 
     return () => {
+      active = false;
       if (typeof unsubscribe === "function") {
         unsubscribe();
       }

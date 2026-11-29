@@ -11,9 +11,14 @@ const firebaseConfig = {
   measurementId: "G-0S9LQZZNTG",
 };
 
-const DEFAULT_API_BASE_URL =
+const RAW_API_BASE_URL =
   import.meta.env.VITE_API_BASE_URL ||
-  "https://nivetha-fastapi-backend-dm9u.onrender.com";
+  "https://nivetha-fastapi-backend-dm9u.onrender.com/api/v1";
+
+const normalizeApiV1Base = (url) => {
+  const clean = String(url || "").replace(/\/+$/, "");
+  return clean.endsWith("/api/v1") ? clean : `${clean}/api/v1`;
+};
 
 const app = getApps().length > 0 ? getApps()[0] : initializeApp(firebaseConfig);
 const messaging = getMessaging(app);
@@ -22,11 +27,13 @@ export async function requestOwnerNotificationToken(vapidKey) {
   if (typeof window === "undefined" || !("Notification" in window)) return null;
 
   const permission = await Notification.requestPermission();
-  if (permission !== "granted") return null;
+  if (permission !== "granted") {
+    console.warn("Notification permission not granted:", permission);
+    return null;
+  }
 
-  const registration = await navigator.serviceWorker.register(
-    "/firebase-messaging-sw.js"
-  );
+  await navigator.serviceWorker.register("/firebase-messaging-sw.js");
+  const readyRegistration = await navigator.serviceWorker.ready;
 
   const resolvedVapidKey =
     (vapidKey && vapidKey.trim()) ||
@@ -35,7 +42,7 @@ export async function requestOwnerNotificationToken(vapidKey) {
 
   const token = await getToken(messaging, {
     ...(resolvedVapidKey ? { vapidKey: resolvedVapidKey } : {}),
-    serviceWorkerRegistration: registration,
+    serviceWorkerRegistration: readyRegistration,
   });
 
   console.log("OWNER_WEB_FCM_TOKEN:", token);
@@ -44,30 +51,35 @@ export async function requestOwnerNotificationToken(vapidKey) {
 
 export async function registerOwnerFcmTokenWithBackend(
   authToken,
-  { vapidKey, apiBaseUrl = DEFAULT_API_BASE_URL } = {}
+  { vapidKey, apiBaseUrl = RAW_API_BASE_URL } = {}
 ) {
-  if (!authToken) return null;
+  const resolvedAuthToken =
+    authToken ||
+    (typeof window !== "undefined" ? localStorage.getItem("ownerToken") : null);
+
+  if (!resolvedAuthToken) return null;
 
   const fcmToken = await requestOwnerNotificationToken(vapidKey);
   if (!fcmToken) return null;
 
-  const response = await fetch(
-    `${apiBaseUrl}/api/v1/notifications/register-token`,
-    {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        Authorization: `Bearer ${authToken}`,
-      },
-      body: JSON.stringify({
-        fcm_token: fcmToken,
-        platform: "web",
-      }),
-    }
-  );
+  const base = normalizeApiV1Base(apiBaseUrl);
+  const response = await fetch(`${base}/notifications/register-token`, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      Authorization: `Bearer ${resolvedAuthToken}`,
+    },
+    body: JSON.stringify({
+      fcm_token: fcmToken,
+      platform: "web",
+    }),
+  });
 
   if (!response.ok) {
-    throw new Error(`Failed to register owner FCM token: ${response.status}`);
+    const errText = await response.text();
+    throw new Error(
+      `Failed to register owner FCM token (${response.status}): ${errText}`
+    );
   }
 
   return fcmToken;
@@ -82,7 +94,7 @@ export function listenForegroundNotifications(onNotify) {
 export async function initOwnerNotifications({
   authToken,
   vapidKey,
-  apiBaseUrl = DEFAULT_API_BASE_URL,
+  apiBaseUrl = RAW_API_BASE_URL,
   onNotify,
 } = {}) {
   const token = await registerOwnerFcmTokenWithBackend(authToken, {

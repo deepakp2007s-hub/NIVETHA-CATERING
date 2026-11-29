@@ -7,6 +7,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import '../../core/config/api_config.dart';
 
 /// Background message handler (app closed / background-ல இருக்கும்போது வேலை செய்யும்).
 @pragma('vm:entry-point')
@@ -17,9 +18,6 @@ Future<void> firebaseMessagingBackgroundHandler(RemoteMessage message) async {
 class NotificationService {
   NotificationService._();
   static final NotificationService instance = NotificationService._();
-
-  static const String _baseUrl =
-      'https://nivetha-fastapi-backend-dm9u.onrender.com';
 
   final FirebaseMessaging _messaging = FirebaseMessaging.instance;
   final FlutterLocalNotificationsPlugin _localNotifications =
@@ -66,11 +64,20 @@ class NotificationService {
     // 3. App open-ல இருக்கும்போது notification வந்தா மேல banner காட்டும்
     FirebaseMessaging.onMessage.listen((RemoteMessage message) {
       final notification = message.notification;
-      if (notification != null) {
+      final title = notification?.title ??
+          message.data['title']?.toString() ??
+          'Nivetha Catering';
+      final body = notification?.body ??
+          message.data['body']?.toString() ??
+          message.data['message']?.toString() ??
+          '';
+
+      if (notification != null || body.isNotEmpty) {
         _localNotifications.show(
-          id: notification.hashCode,
-          title: notification.title ?? 'Nivetha Catering',
-          body: notification.body ?? '',
+          id: notification?.hashCode ??
+              DateTime.now().millisecondsSinceEpoch.remainder(100000),
+          title: title,
+          body: body,
           notificationDetails: NotificationDetails(
             android: AndroidNotificationDetails(
               _channel.id,
@@ -119,27 +126,31 @@ class NotificationService {
       final jwt = (authToken != null && authToken.isNotEmpty)
           ? authToken
           : await _readSavedJwt();
-      if (jwt == null || jwt.isEmpty) return;
+      if (jwt == null || jwt.isEmpty) {
+        debugPrint('FCM_SYNC_SKIPPED: No saved JWT token found');
+        return;
+      }
 
-      // ignore: deprecated_member_use
       final token = (fcmToken != null && fcmToken.isNotEmpty)
           ? fcmToken
-          // ignore: deprecated_member_use
           : await _messaging.getToken();
-      if (token == null || token.isEmpty) return;
+      if (token == null || token.isEmpty) {
+        debugPrint('FCM_SYNC_SKIPPED: Empty FCM token');
+        return;
+      }
 
       debugPrint('FCM_TOKEN: $token');
 
       final dio = Dio(
         BaseOptions(
-          baseUrl: _baseUrl,
+          baseUrl: ApiConfig.baseUrl,
           connectTimeout: const Duration(seconds: 60),
           receiveTimeout: const Duration(seconds: 60),
         ),
       );
 
       await dio.post(
-        '/api/v1/notifications/register-token',
+        '/notifications/register-token',
         data: {
           'fcm_token': token,
           'platform': 'android',
@@ -155,28 +166,37 @@ class NotificationService {
   }
 
   Future<String?> _readSavedJwt() async {
-    for (final key in ['access_token', 'token', 'auth_token']) {
-      final secureVal = await _secureStorage.read(key: key);
-      if (secureVal != null && secureVal.isNotEmpty) return secureVal;
+    const keys = ['jwt_token', 'access_token', 'token', 'auth_token'];
+    for (final key in keys) {
+      try {
+        final secureVal = await _secureStorage.read(key: key);
+        if (secureVal != null && secureVal.isNotEmpty) return secureVal;
+      } catch (_) {}
     }
-    final prefs = await SharedPreferences.getInstance();
-    for (final key in ['access_token', 'token', 'auth_token']) {
-      final prefVal = prefs.getString(key);
-      if (prefVal != null && prefVal.isNotEmpty) return prefVal;
-    }
+
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      for (final key in keys) {
+        final prefVal = prefs.getString(key);
+        if (prefVal != null && prefVal.isNotEmpty) return prefVal;
+      }
+    } catch (_) {}
+
     return null;
   }
 
   void _handleNotificationTap(String? payload) {
     if (payload == null || payload.isEmpty) {
-      _navigatorKey?.currentState?.pushNamedAndRemoveUntil('/home', (r) => false);
+      _navigatorKey?.currentState
+          ?.pushNamedAndRemoveUntil('/home', (r) => false);
       return;
     }
     try {
       final data = jsonDecode(payload) as Map<String, dynamic>;
       _navigateFromData(data);
     } catch (_) {
-      _navigatorKey?.currentState?.pushNamedAndRemoveUntil('/home', (r) => false);
+      _navigatorKey?.currentState
+          ?.pushNamedAndRemoveUntil('/home', (r) => false);
     }
   }
 
@@ -186,7 +206,8 @@ class NotificationService {
     if (screen == 'bookings' || type == 'booking_status') {
       _navigatorKey?.currentState?.pushNamed('/my-bookings');
     } else {
-      _navigatorKey?.currentState?.pushNamedAndRemoveUntil('/home', (r) => false);
+      _navigatorKey?.currentState
+          ?.pushNamedAndRemoveUntil('/home', (r) => false);
     }
   }
 }

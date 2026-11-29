@@ -26,7 +26,7 @@ class _MyBookingsScreenState extends State<MyBookingsScreen> {
   late Future<List<BookingModel>> _bookingsFuture;
   String _selectedStatusFilter = 'All';
 
-  final List<String> _statusFilters = [
+  final List<String> _statusFilters = const [
     'All',
     'Pending',
     'Confirmed',
@@ -38,26 +38,30 @@ class _MyBookingsScreenState extends State<MyBookingsScreen> {
   @override
   void initState() {
     super.initState();
-    _loadBookings();
+    _bookingsFuture = _fetchBookings();
   }
 
-  void _loadBookings() {
-    _bookingsFuture = _bookingService.getMyBookings(page: 1, limit: 50);
+  Future<List<BookingModel>> _fetchBookings() {
+    return _bookingService.getMyBookings(page: 1, limit: 50);
+  }
+
+  void _refreshBookings() {
+    setState(() {
+      _bookingsFuture = _fetchBookings();
+    });
   }
 
   Future<void> _openCreateBooking() async {
     await Navigator.pushNamed(context, '/create-booking');
     if (mounted) {
-      setState(() {
-        _loadBookings();
-      });
+      _refreshBookings();
     }
   }
 
   Future<void> _handleCancelBooking(String bookingId) async {
     final confirm = await showDialog<bool>(
       context: context,
-      builder: (context) => AlertDialog(
+      builder: (dialogContext) => AlertDialog(
         backgroundColor: Colors.white,
         shape: RoundedRectangleBorder(
           borderRadius: BorderRadius.circular(18),
@@ -73,14 +77,17 @@ class _MyBookingsScreenState extends State<MyBookingsScreen> {
         ),
         actions: [
           TextButton(
-            onPressed: () => Navigator.pop(context, false),
+            onPressed: () => Navigator.pop(dialogContext, false),
             child: const Text(
               'Keep Booking',
-              style: TextStyle(color: _forestEmerald, fontWeight: FontWeight.w700),
+              style: TextStyle(
+                color: _forestEmerald,
+                fontWeight: FontWeight.w700,
+              ),
             ),
           ),
           ElevatedButton(
-            onPressed: () => Navigator.pop(context, true),
+            onPressed: () => Navigator.pop(dialogContext, true),
             style: ElevatedButton.styleFrom(
               backgroundColor: const Color(0xFFC62828),
               foregroundColor: Colors.white,
@@ -106,9 +113,7 @@ class _MyBookingsScreenState extends State<MyBookingsScreen> {
             behavior: SnackBarBehavior.floating,
           ),
         );
-        setState(() {
-          _loadBookings();
-        });
+        _refreshBookings();
       }
     } catch (e) {
       if (mounted) {
@@ -356,11 +361,7 @@ class _MyBookingsScreenState extends State<MyBookingsScreen> {
           IconButton(
             tooltip: 'Refresh',
             icon: const Icon(Icons.refresh_rounded, color: _champagneGold),
-            onPressed: () {
-              setState(() {
-                _loadBookings();
-              });
-            },
+            onPressed: _refreshBookings,
           ),
         ],
       ),
@@ -413,11 +414,12 @@ class _MyBookingsScreenState extends State<MyBookingsScreen> {
               color: _forestEmerald,
               backgroundColor: Colors.white,
               onRefresh: () async {
+                final nextFuture = _fetchBookings();
                 setState(() {
-                  _loadBookings();
+                  _bookingsFuture = nextFuture;
                 });
                 try {
-                  await _bookingsFuture;
+                  await nextFuture;
                 } catch (_) {}
               },
               child: FutureBuilder<List<BookingModel>>(
@@ -456,7 +458,7 @@ class _MyBookingsScreenState extends State<MyBookingsScreen> {
                               backgroundColor: _forestEmerald,
                               foregroundColor: Colors.white,
                             ),
-                            onPressed: () => setState(() => _loadBookings()),
+                            onPressed: _refreshBookings,
                             child: const Text('Retry'),
                           ),
                         ),
