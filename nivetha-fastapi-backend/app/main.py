@@ -146,7 +146,7 @@ app.add_middleware(
 
 
 # ---------------------------------------------------------------------------
-# API ROUTERS
+# API ROUTERS (COMMON FOR CUSTOMER APP & OWNER WEB)
 # ---------------------------------------------------------------------------
 
 app.include_router(
@@ -197,8 +197,7 @@ app.include_router(
 
 
 # ---------------------------------------------------------------------------
-# ROOT ENDPOINT
-# GET /
+# ROOT & HEALTH ALIAS ENDPOINTS
 # ---------------------------------------------------------------------------
 
 @app.get("/", tags=["Root"])
@@ -215,19 +214,26 @@ async def root():
     }
 
 
-# ---------------------------------------------------------------------------
-# API STATUS
-# GET /api/v1/status
-# ---------------------------------------------------------------------------
+@app.get("/health", tags=["Health"])
+async def root_health(request: Request):
+    db_ready = getattr(request.app.state, "database_ready", False)
+    return {
+        "success": True,
+        "status": "ok" if db_ready else "degraded",
+        "database_ready": db_ready,
+        "timestamp": datetime.now(timezone.utc).isoformat(),
+    }
+
 
 @app.get(
     f"{API_PREFIX}/status",
     tags=["System"],
 )
-async def api_status():
+async def api_status(request: Request):
     return {
         "success": True,
         "status": "running",
+        "database_ready": getattr(request.app.state, "database_ready", False),
         "service": settings.APP_NAME,
         "timestamp": datetime.now(timezone.utc).isoformat(),
     }

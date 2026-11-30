@@ -1,15 +1,14 @@
-
 import logging
+import re
 from datetime import datetime, timezone
 from typing import Optional
 
 from bson import ObjectId
 from fastapi import APIRouter, Depends, HTTPException, Query, status
-from fastapi.security import OAuth2PasswordBearer
 from pydantic import BaseModel, ConfigDict, EmailStr, Field
-from pymongo.errors import PyMongoError
+from pymongo.errors import DuplicateKeyError, PyMongoError
 
-from app.core.security import decode_access_token
+from app.core.security import require_roles
 from app.db.mongo import customer_db
 
 
@@ -17,12 +16,10 @@ logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/customers", tags=["Customers"])
 
-oauth2_scheme = OAuth2PasswordBearer(
-    tokenUrl="/api/v1/auth/customer/login"
-)
-
 customers = customer_db["customers"]
 bookings = customer_db["bookings"]
+
+owner_or_admin_dep = require_roles("owner", "admin")
 
 
 # ---------------------------------------------------------------------------
@@ -33,42 +30,8 @@ class CustomerUpdate(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     full_name: Optional[str] = Field(default=None, min_length=2, max_length=100)
-    phone: Optional[str] = Field(default=None, min_length=10, max_length=15)
+    phone: Optional[str] = Field(default=None, min_length=10, max_length=20)
     email: Optional[EmailStr] = None
-
-
-# ---------------------------------------------------------------------------
-# AUTHENTICATION
-# ---------------------------------------------------------------------------
-
-async def require_owner_or_admin(
-    token: str = Depends(oauth2_scheme),
-) -> dict:
-    try:
-        payload = decode_access_token(token)
-
-        if not payload:
-            raise HTTPException(
-                status_code=status.HTTP_401_UNAUTHORIZED,
-                detail="Invalid or expired token",
-            )
-
-        if payload.get("role") not in {"owner", "admin"}:
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail="Owner or admin access required",
-            )
-
-        return payload
-
-    except HTTPException:
-        raise
-    except Exception:
-        logger.exception("Customer authentication failed")
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Invalid or expired token",
-        )
 
 
 # ---------------------------------------------------------------------------
@@ -85,7 +48,7 @@ def serialize_customer(customer: dict) -> dict:
         "name": customer.get("name") or customer.get("full_name", ""),
         "email": customer.get("email", ""),
         "phone": customer.get("phone", ""),
-        "is_deleted": customer.get("is_deleted", False),
+        "is_deleted": bool(customer.get("is_deleted", False)),
         "created_at": (
             customer["created_at"].isoformat()
             if isinstance(customer.get("created_at"), datetime)
@@ -101,23 +64,24 @@ def serialize_customer(customer: dict) -> dict:
 
 # ---------------------------------------------------------------------------
 # GET ALL CUSTOMERS
-# GET /api/v1/customers/
+# GET /api/v1/customers & GET /api/v1/customers/
 # ---------------------------------------------------------------------------
 
+@router.get("")
 @router.get("/")
 async def get_all_customers(
     search: Optional[str] = Query(default=None, max_length=100),
     page: int = Query(default=1, ge=1),
     limit: int = Query(default=20, ge=1, le=100),
-    user: dict = Depends(require_owner_or_admin),
+    user: dict = Depends(owner_or_admin_dep),
 ):
     try:
-        query = {
+        query: dict = {
             "is_deleted": {"$ne": True}
         }
 
         if search and search.strip():
-            search_text = search.strip()
+            search_text = re.escape(search.strip())
             query["$or"] = [
                 {"full_name": {"$regex": search_text, "$options": "i"}},
                 {"name": {"$regex": search_text, "$options": "i"}},
@@ -163,7 +127,7 @@ async def get_all_customers(
 
 @router.get("/stats")
 async def get_customer_stats(
-    user: dict = Depends(require_owner_or_admin),
+    user: dict = Depends(owner_or_admin_dep),
 ):
     try:
         total_customers = await customers.count_documents({
@@ -199,7 +163,7 @@ async def get_customer_stats(
 @router.get("/{customer_id}")
 async def get_customer(
     customer_id: str,
-    user: dict = Depends(require_owner_or_admin),
+    user: dict = Depends(owner_or_admin_dep),
 ):
     if not ObjectId.is_valid(customer_id):
         raise HTTPException(
@@ -252,7 +216,7 @@ async def get_customer(
 async def update_customer(
     customer_id: str,
     data: CustomerUpdate,
-    user: dict = Depends(require_owner_or_admin),
+    user: dict = Depends(owner_or_admin_dep),
 ):
     if not ObjectId.is_valid(customer_id):
         raise HTTPException(
@@ -281,12 +245,12 @@ async def update_customer(
         update_data["name"] = full_name
 
     if "phone" in update_data:
-        phone = update_data["phone"].strip()
+        phone = re.sub(r"[\s()+-]", "", update_data["phone"] or "")
 
-        if not phone.isdigit():
+        if not phone.isdigit() or not 10 <= len(phone) <= 15:
             raise HTTPException(
                 status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-                detail="Phone number must contain only digits",
+                detail="Phone number must be 10 to 15 digits",
             )
 
         update_data["phone"] = phone
@@ -361,6 +325,11 @@ async def update_customer(
             "customer": serialize_customer(updated_customer),
         }
 
+    except DuplicateKeyError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Email or phone number already belongs to another customer",
+        ) from exc
     except HTTPException:
         raise
     except PyMongoError:
@@ -379,7 +348,7 @@ async def update_customer(
 @router.delete("/{customer_id}")
 async def delete_customer(
     customer_id: str,
-    user: dict = Depends(require_owner_or_admin),
+    user: dict = Depends(owner_or_admin_dep),
 ):
     if not ObjectId.is_valid(customer_id):
         raise HTTPException(

@@ -1,4 +1,3 @@
-
 import logging
 import time
 from datetime import datetime, timezone
@@ -8,7 +7,7 @@ from fastapi.responses import JSONResponse
 from pymongo.errors import PyMongoError, ServerSelectionTimeoutError
 
 from app.core.config import settings
-from app.db.mongo import get_client, get_database
+from app.db.mongo import get_client, get_database, get_owner_database
 
 
 logger = logging.getLogger(__name__)
@@ -19,9 +18,21 @@ router = APIRouter(
 )
 
 
+async def _verify_databases_reachable() -> None:
+    client = get_client()
+    await client.admin.command("ping")
+
+    customer_db = get_database()
+    await customer_db.command("ping")
+
+    owner_db = get_owner_database()
+    if owner_db.name != customer_db.name:
+        await owner_db.command("ping")
+
+
 # ---------------------------------------------------------------------------
 # BASIC HEALTH CHECK
-# GET /api/v1/health/
+# GET /api/v1/health & GET /api/v1/health/
 # ---------------------------------------------------------------------------
 
 @router.get("")
@@ -46,8 +57,7 @@ async def database_health_check():
     started_at = time.perf_counter()
 
     try:
-        client = get_client()
-        await client.admin.command("ping")
+        await _verify_databases_reachable()
 
         response_time_ms = round(
             (time.perf_counter() - started_at) * 1000,
@@ -58,6 +68,7 @@ async def database_health_check():
             "success": True,
             "status": "connected",
             "database": settings.CUSTOMER_DATABASE_NAME,
+            "owner_database": settings.OWNER_DATABASE_NAME,
             "response_time_ms": response_time_ms,
             "timestamp": datetime.now(timezone.utc).isoformat(),
         }
@@ -76,7 +87,7 @@ async def database_health_check():
             },
         )
 
-    except PyMongoError:
+    except (PyMongoError, Exception):
         logger.exception("MongoDB health check failed")
 
         return JSONResponse(
@@ -84,20 +95,8 @@ async def database_health_check():
             content={
                 "success": False,
                 "status": "error",
+                "database": settings.CUSTOMER_DATABASE_NAME,
                 "message": "Database health check failed",
-                "timestamp": datetime.now(timezone.utc).isoformat(),
-            },
-        )
-
-    except Exception:
-        logger.exception("Unexpected database health check error")
-
-        return JSONResponse(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            content={
-                "success": False,
-                "status": "error",
-                "message": "Unexpected health check error",
                 "timestamp": datetime.now(timezone.utc).isoformat(),
             },
         )
@@ -112,22 +111,21 @@ async def database_health_check():
 async def database_details():
     try:
         database = get_database()
-        client = get_client()
-
-        await client.admin.command("ping")
+        await _verify_databases_reachable()
 
         collections = await database.list_collection_names()
 
         return {
             "success": True,
             "database": settings.CUSTOMER_DATABASE_NAME,
+            "owner_database": settings.OWNER_DATABASE_NAME,
             "connection": "connected",
             "collections_count": len(collections),
             "collections": sorted(collections),
             "timestamp": datetime.now(timezone.utc).isoformat(),
         }
 
-    except PyMongoError:
+    except (PyMongoError, Exception):
         logger.exception("Unable to retrieve database details")
 
         return JSONResponse(
@@ -149,8 +147,7 @@ async def database_details():
 @router.get("/ready")
 async def readiness_check():
     try:
-        client = get_client()
-        await client.admin.command("ping")
+        await _verify_databases_reachable()
 
         return {
             "success": True,

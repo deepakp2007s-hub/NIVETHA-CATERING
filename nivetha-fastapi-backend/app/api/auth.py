@@ -1,8 +1,10 @@
 import logging
 import re
 import secrets
-from typing import Any
+from datetime import datetime, timezone
+from typing import Any, Optional
 
+from bson import ObjectId
 from fastapi import APIRouter, Depends, HTTPException, status
 from pydantic import BaseModel, EmailStr, Field, field_validator
 from pymongo.errors import DuplicateKeyError, PyMongoError
@@ -11,16 +13,18 @@ from app.core.config import settings
 from app.core.rate_limit import auth_rate_limiter
 from app.core.security import (
     create_access_token,
+    get_current_token_payload,
     hash_password,
     verify_password,
 )
-from app.db.mongo import customer_db
+from app.db.mongo import customer_db, owner_db
 
 logger = logging.getLogger(__name__)
 
 router = APIRouter()
 
 customers_col = customer_db["customers"]
+owner_tokens_col = owner_db["fcm_tokens"]
 
 
 class LoginRequest(BaseModel):
@@ -36,7 +40,7 @@ class LoginRequest(BaseModel):
 class CustomerRegisterRequest(BaseModel):
     full_name: str = Field(min_length=2, max_length=100)
     email: EmailStr
-    phone: str = Field(min_length=10, max_length=15)
+    phone: str = Field(min_length=10, max_length=20)
     password: str = Field(min_length=8, max_length=72)
 
     @field_validator("full_name")
@@ -55,12 +59,17 @@ class CustomerRegisterRequest(BaseModel):
     @field_validator("phone")
     @classmethod
     def validate_phone(cls, value: str) -> str:
-        phone = re.sub(r"[\s()+-]", "", value)
+        phone = re.sub(r"[\s()+-]", "", value or "")
 
         if not phone.isdigit() or not 10 <= len(phone) <= 15:
             raise ValueError("Enter a valid phone number.")
 
         return phone
+
+
+class FcmTokenSyncRequest(BaseModel):
+    fcm_token: str = Field(min_length=10, max_length=4096)
+    platform: Optional[str] = Field(default="android", max_length=32)
 
 
 class TokenResponse(BaseModel):
@@ -76,7 +85,7 @@ def create_user_response(user: dict[str, Any]) -> dict[str, Any]:
         "full_name": user.get("full_name", user.get("name", "")),
         "email": user.get("email", ""),
         "phone": user.get("phone", ""),
-        "role": "customer",
+        "role": user.get("role", "customer"),
     }
 
 
@@ -126,7 +135,10 @@ async def authenticate_customer(
 ) -> dict[str, Any] | None:
     try:
         user = await customers_col.find_one(
-            {"email": email.strip().lower()}
+            {
+                "email": email.strip().lower(),
+                "is_deleted": {"$ne": True},
+            }
         )
 
         if not user:
@@ -158,6 +170,7 @@ async def register_customer(
     payload: CustomerRegisterRequest,
 ) -> dict[str, Any]:
     email = payload.email.strip().lower()
+    now = datetime.now(timezone.utc)
 
     new_user = {
         "full_name": payload.full_name,
@@ -166,6 +179,9 @@ async def register_customer(
         "phone": payload.phone,
         "password_hash": hash_password(payload.password),
         "role": "customer",
+        "is_deleted": False,
+        "created_at": now,
+        "updated_at": now,
     }
 
     try:
@@ -321,3 +337,59 @@ async def unified_login(payload: LoginRequest):
         status_code=status.HTTP_401_UNAUTHORIZED,
         detail="Invalid email or password.",
     )
+
+
+@router.post("/fcm-token")
+async def sync_fcm_token(
+    payload: FcmTokenSyncRequest,
+    token_payload: dict[str, Any] = Depends(get_current_token_payload),
+):
+    token = payload.fcm_token.strip()
+    role = str(token_payload.get("role") or "customer").strip().lower()
+    user_id = str(token_payload.get("sub") or "").strip()
+    now = datetime.now(timezone.utc)
+    platform = (payload.platform or "android").strip().lower()
+
+    try:
+        if role in {"owner", "admin"}:
+            await owner_tokens_col.update_one(
+                {"fcm_token": token},
+                {
+                    "$set": {
+                        "fcm_token": token,
+                        "role": role,
+                        "user_id": user_id,
+                        "platform": platform,
+                        "updated_at": now,
+                    }
+                },
+                upsert=True,
+            )
+        else:
+            query = (
+                {"_id": ObjectId(user_id), "is_deleted": {"$ne": True}}
+                if ObjectId.is_valid(user_id)
+                else {"email": user_id, "is_deleted": {"$ne": True}}
+            )
+            await customers_col.update_one(
+                query,
+                {
+                    "$set": {
+                        "fcm_token": token,
+                        "fcm_platform": platform,
+                        "fcm_updated_at": now,
+                    }
+                },
+            )
+
+        return {
+            "success": True,
+            "message": "FCM_TOKEN_SYNCED_TO_BACKEND",
+            "role": role,
+        }
+    except PyMongoError as exc:
+        logger.exception("Failed to sync FCM token.")
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Unable to save notification token right now.",
+        ) from exc

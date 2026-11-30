@@ -21,6 +21,42 @@ import {
 } from "../firebase/notifications";
 import "./Dashboard.css";
 
+const OWNER_NOTIFICATIONS_STORAGE_KEY = "nivetha-owner-notifications";
+
+const getStoredOwnerToken = () => {
+  const keys = ["ownerToken", "token", "access_token", "authToken"];
+  for (const key of keys) {
+    const val = localStorage.getItem(key) || sessionStorage.getItem(key);
+    if (val && val.trim()) {
+      return val.replace(/^Bearer\s+/i, "").trim();
+    }
+  }
+  return "";
+};
+
+const appendLiveNotificationToCache = (title, body, bookingId = null) => {
+  try {
+    const raw = localStorage.getItem(OWNER_NOTIFICATIONS_STORAGE_KEY);
+    const list = raw ? JSON.parse(raw) : [];
+    const nextItem = {
+      id: `live-${Date.now()}`,
+      type: bookingId ? "booking" : "system",
+      title,
+      message: body,
+      bookingId,
+      createdAt: new Date().toISOString(),
+      read: false,
+    };
+    const updated = Array.isArray(list) ? [nextItem, ...list] : [nextItem];
+    localStorage.setItem(
+      OWNER_NOTIFICATIONS_STORAGE_KEY,
+      JSON.stringify(updated.slice(0, 100))
+    );
+  } catch {
+    // Ignore storage errors
+  }
+};
+
 const getBookingList = (response) => {
   const data = response?.data;
 
@@ -51,8 +87,10 @@ const getEventName = (booking) =>
   booking?.event?.type ||
   "Catering Event";
 
-const getStatus = (booking) =>
-  String(booking?.status || "pending").trim().toLowerCase();
+const getStatus = (booking) => {
+  const normalized = String(booking?.status || "pending").trim().toLowerCase();
+  return normalized === "deleted" ? "cancelled" : normalized;
+};
 
 const getEventDate = (booking) =>
   booking?.eventDate ||
@@ -168,7 +206,7 @@ export default function Dashboard() {
 
     const setupNotifications = async () => {
       try {
-        const ownerToken = localStorage.getItem("ownerToken");
+        const ownerToken = getStoredOwnerToken();
         if (ownerToken) {
           await registerOwnerFcmTokenWithBackend(ownerToken);
         }
@@ -183,7 +221,10 @@ export default function Dashboard() {
         const body =
           payload?.notification?.body ||
           "A new catering booking activity arrived.";
+        const bookingId = payload?.data?.booking_id || null;
+
         setLiveAlert({ title, body });
+        appendLiveNotificationToCache(title, body, bookingId);
         loadBookings(true);
       });
     };

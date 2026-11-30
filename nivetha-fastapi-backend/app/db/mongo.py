@@ -1,4 +1,3 @@
-
 import logging
 from typing import Any, Optional
 
@@ -32,8 +31,12 @@ db_manager = DatabaseManager()
 
 def get_client() -> AsyncIOMotorClient:
     if db_manager.client is None:
+        uri = (getattr(settings, "MONGODB_URI", "") or "").strip()
+        if not uri:
+            raise RuntimeError("MONGODB_URI is not configured in environment settings.")
+
         db_manager.client = AsyncIOMotorClient(
-            settings.MONGODB_URI,
+            uri,
             serverSelectionTimeoutMS=10000,
             connectTimeoutMS=10000,
             socketTimeoutMS=20000,
@@ -191,26 +194,7 @@ async def ensure_index(
 # CREATE DATABASE INDEXES
 # ---------------------------------------------------------------------
 
-async def create_database_indexes():
-    database = get_database()
-
-    logger.info("Starting MongoDB index initialization")
-
-    await ensure_index(
-        database["customers"],
-        [("email", 1)],
-        name="unique_customer_email",
-        unique=True,
-    )
-
-    await ensure_index(
-        database["customers"],
-        [("phone", 1)],
-        name="unique_customer_phone",
-        unique=True,
-        sparse=True,
-    )
-
+async def _ensure_booking_and_notification_indexes(database: AsyncIOMotorDatabase):
     await ensure_index(
         database["bookings"],
         [
@@ -230,12 +214,12 @@ async def create_database_indexes():
     )
 
     await ensure_index(
-        database["foods"],
+        database["bookings"],
         [
-            ("category", 1),
-            ("is_available", 1),
+            ("hidden_for_owner", 1),
+            ("created_at", -1),
         ],
-        name="food_category_available",
+        name="booking_owner_visible_created",
     )
 
     await ensure_index(
@@ -258,6 +242,37 @@ async def create_database_indexes():
         name="notification_role_read",
     )
 
+
+async def create_database_indexes():
+    database = get_database()
+    owner_database = get_owner_database()
+
+    logger.info("Starting MongoDB index initialization")
+
+    await ensure_index(
+        database["customers"],
+        [("email", 1)],
+        name="unique_customer_email",
+        unique=True,
+    )
+
+    await ensure_index(
+        database["customers"],
+        [("phone", 1)],
+        name="unique_customer_phone",
+        unique=True,
+        sparse=True,
+    )
+
+    await ensure_index(
+        database["foods"],
+        [
+            ("category", 1),
+            ("is_available", 1),
+        ],
+        name="food_category_available",
+    )
+
     await ensure_index(
         database["reviews"],
         [
@@ -266,6 +281,11 @@ async def create_database_indexes():
         ],
         name="review_customer_created",
     )
+
+    await _ensure_booking_and_notification_indexes(database)
+
+    if owner_database.name != database.name:
+        await _ensure_booking_and_notification_indexes(owner_database)
 
     logger.info("MongoDB index initialization completed")
 

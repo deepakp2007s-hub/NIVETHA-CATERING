@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   Bell,
   CalendarCheck,
@@ -18,17 +18,11 @@ import {
 import "./Notifications.css";
 
 const STORAGE_KEY = "nivetha-owner-notifications";
-
-const INITIAL_NOTIFICATIONS = [
-  {
-    id: "welcome-notification",
-    type: "system",
-    title: "Welcome to Nivetha Owner App",
-    message: "Manage your catering business from your owner dashboard.",
-    createdAt: new Date().toISOString(),
-    read: true,
-  },
-];
+const API_BASE_URL = (
+  import.meta.env.VITE_API_BASE_URL ||
+  import.meta.env.VITE_API_URL ||
+  "https://nivetha-fastapi-backend.onrender.com"
+).replace(/\/+$/, "");
 
 const FILTERS = [
   { id: "all", label: "All" },
@@ -42,16 +36,46 @@ const ICON_MAP = {
   system: Info,
 };
 
-const getInitialNotifications = () => {
+const getStoredToken = () => {
+  const directKeys = [
+    "token",
+    "access_token",
+    "owner_token",
+    "authToken",
+    "nivetha_token",
+  ];
+  for (const key of directKeys) {
+    const val = localStorage.getItem(key) || sessionStorage.getItem(key);
+    if (val && val.trim()) return val.replace(/^Bearer\s+/i, "").trim();
+  }
+  return "";
+};
+
+const inferNotificationType = (item) => {
+  if (item.type && ICON_MAP[item.type]) return item.type;
+  if (item.booking_id) return "booking";
+  const text = `${item.title || ""} ${item.message || ""}`.toLowerCase();
+  if (text.includes("review") || text.includes("rating")) return "review";
+  if (text.includes("booking") || text.includes("catering")) return "booking";
+  return "system";
+};
+
+const normalizeApiNotification = (item) => ({
+  id: String(item.id || item._id),
+  type: inferNotificationType(item),
+  title: item.title || "Notification",
+  message: item.message || "",
+  bookingId: item.booking_id || null,
+  createdAt: item.created_at || item.createdAt || new Date().toISOString(),
+  read: Boolean(item.is_read ?? item.read ?? false),
+});
+
+const getCachedNotifications = () => {
   try {
     const saved = localStorage.getItem(STORAGE_KEY);
-
-    if (!saved) return INITIAL_NOTIFICATIONS;
-
+    if (!saved) return [];
     const parsed = JSON.parse(saved);
-
-    if (!Array.isArray(parsed)) return INITIAL_NOTIFICATIONS;
-
+    if (!Array.isArray(parsed)) return [];
     return parsed.filter(
       (item) =>
         item &&
@@ -60,7 +84,7 @@ const getInitialNotifications = () => {
         typeof item.message === "string"
     );
   } catch {
-    return INITIAL_NOTIFICATIONS;
+    return [];
   }
 };
 
@@ -96,18 +120,71 @@ const formatNotificationTime = (value) => {
 };
 
 export default function Notifications() {
-  const [notifications, setNotifications] = useState(getInitialNotifications);
+  const [notifications, setNotifications] = useState(getCachedNotifications);
   const [filter, setFilter] = useState("all");
   const [search, setSearch] = useState("");
   const [notice, setNotice] = useState("");
   const [confirmClear, setConfirmClear] = useState(false);
+  const [loading, setLoading] = useState(false);
+
+  const authFetch = useCallback(async (path, options = {}) => {
+    const token = getStoredToken();
+    const headers = {
+      "Content-Type": "application/json",
+      ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      ...(options.headers || {}),
+    };
+
+    const response = await fetch(`${API_BASE_URL}/api/v1${path}`, {
+      ...options,
+      headers,
+    });
+
+    if (!response.ok) {
+      throw new Error(`Request failed with status ${response.status}`);
+    }
+
+    return response.json();
+  }, []);
+
+  const fetchNotifications = useCallback(
+    async ({ silent = false } = {}) => {
+      const token = getStoredToken();
+      if (!token) return;
+
+      if (!silent) setLoading(true);
+      try {
+        const data = await authFetch("/notifications?limit=100");
+        const list = Array.isArray(data?.notifications)
+          ? data.notifications.map(normalizeApiNotification)
+          : [];
+        setNotifications(list);
+      } catch (error) {
+        console.error("Failed to fetch owner notifications:", error);
+        if (!silent) {
+          setNotice("Unable to sync latest notifications from server.");
+        }
+      } finally {
+        if (!silent) setLoading(false);
+      }
+    },
+    [authFetch]
+  );
+
+  useEffect(() => {
+    fetchNotifications();
+    const interval = window.setInterval(() => {
+      fetchNotifications({ silent: true });
+    }, 20000);
+
+    return () => window.clearInterval(interval);
+  }, [fetchNotifications]);
 
   useEffect(() => {
     try {
       localStorage.setItem(STORAGE_KEY, JSON.stringify(notifications));
     } catch (error) {
       console.error("Unable to save notifications:", error);
-      setNotice("Unable to save notification changes in this browser.");
     }
   }, [notifications]);
 
@@ -158,33 +235,60 @@ export default function Notifications() {
     );
   };
 
-  const markAsRead = (id) => {
+  const markAsRead = async (id) => {
     updateNotification(id, { read: true });
     setNotice("Notification marked as read.");
+
+    try {
+      await authFetch(`/notifications/${id}/read`, { method: "PATCH" });
+    } catch (error) {
+      console.error("Failed to mark notification as read:", error);
+    }
   };
 
-  const markAllAsRead = () => {
+  const markAllAsRead = async () => {
     if (unreadCount === 0) return;
 
     setNotifications((current) =>
       current.map((item) => ({ ...item, read: true }))
     );
-
     setNotice("All notifications marked as read.");
+
+    try {
+      await authFetch("/notifications/read-all", { method: "PATCH" });
+    } catch (error) {
+      console.error("Failed to mark all notifications as read:", error);
+    }
   };
 
-  const deleteNotification = (id) => {
+  const deleteNotification = async (id) => {
     setNotifications((current) =>
       current.filter((item) => String(item.id) !== String(id))
     );
-
     setNotice("Notification removed.");
+
+    try {
+      await authFetch(`/notifications/${id}`, { method: "DELETE" });
+    } catch (error) {
+      console.error("Failed to delete notification:", error);
+    }
   };
 
-  const clearAll = () => {
+  const clearAll = async () => {
+    const ids = notifications.map((item) => item.id);
     setNotifications([]);
     setConfirmClear(false);
     setNotice("All notifications cleared.");
+
+    try {
+      await Promise.allSettled(
+        ids.map((id) =>
+          authFetch(`/notifications/${id}`, { method: "DELETE" })
+        )
+      );
+    } catch (error) {
+      console.error("Failed to clear all notifications:", error);
+    }
   };
 
   const clearSearch = () => setSearch("");
@@ -281,6 +385,16 @@ export default function Notifications() {
           </div>
 
           <div className="notifications-actions">
+            <button
+              type="button"
+              className="notifications-action-button"
+              onClick={() => fetchNotifications()}
+              disabled={loading}
+            >
+              <RefreshCw size={16} />
+              <span>{loading ? "Syncing..." : "Refresh"}</span>
+            </button>
+
             <button
               type="button"
               className="notifications-action-button"
@@ -479,8 +593,8 @@ export default function Notifications() {
             <h2 id="notifications-confirm-title">Clear all notifications?</h2>
 
             <p>
-              This will remove all {notifications.length} notifications stored
-              in this browser. This action cannot be undone.
+              This will remove all {notifications.length} notifications from
+              your owner inbox. This action cannot be undone.
             </p>
 
             <div className="notifications-confirm-actions">

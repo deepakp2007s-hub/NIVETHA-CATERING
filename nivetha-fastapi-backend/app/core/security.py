@@ -1,4 +1,3 @@
-
 import logging
 import secrets
 from datetime import datetime, timedelta, timezone
@@ -199,64 +198,26 @@ def decode_access_token(
 
 
 # ---------------------------------------------------------------------------
-# GET CURRENT USER ID
+# BEARER CREDENTIAL EXTRACTION
 # ---------------------------------------------------------------------------
 
-def get_current_user_id(
-    credentials: Optional[HTTPAuthorizationCredentials] = Depends(
-        bearer_scheme
-    ),
-) -> str:
-
-    if credentials is None:
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Authentication required.",
-            headers={
-                "WWW-Authenticate": "Bearer",
-            },
-        )
-
-    if credentials.scheme.lower() != "bearer":
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Invalid authentication scheme.",
-            headers={
-                "WWW-Authenticate": "Bearer",
-            },
-        )
-
-    try:
-        payload = decode_access_token(
-            credentials.credentials
-        )
-
-        return payload["sub"]
-
-    except ValueError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Invalid or expired access token.",
-            headers={
-                "WWW-Authenticate": "Bearer",
-            },
-        ) from exc
-
-
-# ---------------------------------------------------------------------------
-# GET CURRENT USER PAYLOAD
-# ---------------------------------------------------------------------------
-
-def get_current_token_payload(
-    credentials: Optional[HTTPAuthorizationCredentials] = Depends(
-        bearer_scheme
-    ),
+def _extract_bearer_payload(
+    credentials: Optional[HTTPAuthorizationCredentials],
 ) -> dict[str, Any]:
 
     if credentials is None:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Authentication required.",
+            headers={
+                "WWW-Authenticate": "Bearer",
+            },
+        )
+
+    if (credentials.scheme or "").lower() != "bearer":
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid authentication scheme.",
             headers={
                 "WWW-Authenticate": "Bearer",
             },
@@ -275,3 +236,55 @@ def get_current_token_payload(
                 "WWW-Authenticate": "Bearer",
             },
         ) from exc
+
+
+# ---------------------------------------------------------------------------
+# GET CURRENT USER ID
+# ---------------------------------------------------------------------------
+
+def get_current_user_id(
+    credentials: Optional[HTTPAuthorizationCredentials] = Depends(
+        bearer_scheme
+    ),
+) -> str:
+
+    payload = _extract_bearer_payload(credentials)
+    return payload["sub"]
+
+
+# ---------------------------------------------------------------------------
+# GET CURRENT USER PAYLOAD
+# ---------------------------------------------------------------------------
+
+def get_current_token_payload(
+    credentials: Optional[HTTPAuthorizationCredentials] = Depends(
+        bearer_scheme
+    ),
+) -> dict[str, Any]:
+
+    return _extract_bearer_payload(credentials)
+
+
+# ---------------------------------------------------------------------------
+# ROLE GUARD (COMMON FOR CUSTOMER APP & OWNER WEB)
+# ---------------------------------------------------------------------------
+
+def require_roles(*allowed_roles: str):
+    normalized_roles = {
+        role.strip().lower()
+        for role in allowed_roles
+        if isinstance(role, str) and role.strip()
+    }
+
+    async def _role_dependency(
+        payload: dict[str, Any] = Depends(get_current_token_payload),
+    ) -> dict[str, Any]:
+        role = str(payload.get("role") or "").strip().lower()
+        if normalized_roles and role not in normalized_roles:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Insufficient permissions for this action.",
+            )
+        return payload
+
+    return _role_dependency

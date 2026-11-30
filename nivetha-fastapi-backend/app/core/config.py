@@ -1,4 +1,3 @@
-
 import logging
 from functools import lru_cache
 from typing import List
@@ -105,11 +104,11 @@ class Settings(BaseSettings):
     def validate_api_prefix(cls, value: str) -> str:
         value = value.strip().rstrip("/")
 
+        if not value:
+            raise ValueError("API_V1_PREFIX cannot be empty.")
+
         if not value.startswith("/"):
             raise ValueError("API_V1_PREFIX must start with '/'.")
-
-        if value == "":
-            raise ValueError("API_V1_PREFIX cannot be empty.")
 
         return value
 
@@ -179,7 +178,7 @@ class Settings(BaseSettings):
     def normalize_email(cls, value: str) -> str:
         value = value.strip().lower()
 
-        if "@" not in value:
+        if "@" not in value or "." not in value.split("@")[-1]:
             raise ValueError("Invalid email address.")
 
         return value
@@ -268,7 +267,7 @@ class Settings(BaseSettings):
 
         origins = []
 
-        configured_origins = self.CORS_ORIGINS.split(",")
+        configured_origins = (self.CORS_ORIGINS or "").split(",")
 
         for item in configured_origins:
             origin = item.strip().rstrip("/")

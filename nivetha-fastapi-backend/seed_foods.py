@@ -7,60 +7,397 @@ foods_collection = customer_db["foods"]
 # FoodCategory values allowed in foods.py:
 # "Breakfast", "Lunch", "Dinner", "Sweets"
 FOOD_ITEMS = [
-    # --- LUNCH (Biryani & Variety Rice) ---
-    {"name": "Chicken Biryani (சிக்கன் பிரியாணி)", "category": "Lunch", "is_vegetarian": False, "description": "Traditional aromatic chicken biryani"},
-    {"name": "Mutton Biryani (மட்டன் பிரியாணி)", "category": "Lunch", "is_vegetarian": False, "description": "Authentic slow-cooked mutton biryani"},
-    {"name": "Veg Biryani (வெஜ் பிரியாணி)", "category": "Lunch", "is_vegetarian": True, "description": "Fragrant vegetable biryani with spices"},
-    {"name": "Egg Biryani (முட்டை பிரியாணி)", "category": "Lunch", "is_vegetarian": False, "description": "Spiced egg biryani"},
-    {"name": "Paneer Biryani (பன்னீர் பிரியாணி)", "category": "Lunch", "is_vegetarian": True, "description": "Rich paneer dum biryani"},
-    {"name": "Prawn Biryani (இறால் பிரியாணி)", "category": "Lunch", "is_vegetarian": False, "description": "Coastal style prawn biryani"},
-    {"name": "Mushroom Biryani (மஷ்ரூம் பிரியாணி)", "category": "Lunch", "is_vegetarian": True, "description": "Flavorful mushroom biryani"},
-    {"name": "Fish Biryani (மீன் பிரியாணி)", "category": "Lunch", "is_vegetarian": False, "description": "Traditional spiced fish biryani"},
-    {"name": "White Rice (வெள்ளைச் சாதம்)", "category": "Lunch", "is_vegetarian": True, "description": "Steamed white rice for full meals"},
-    {"name": "Ghee Rice (நெய் சாதம்)", "category": "Lunch", "is_vegetarian": True, "description": "Aromatic ghee-infused basmati/seeraga samba rice"},
-    {"name": "Tomato Rice (தக்காளிச் சாதம்)", "category": "Lunch", "is_vegetarian": True, "description": "Tangy South Indian thakkali sadam"},
-    {"name": "Lemon Rice (எலுமிச்சைச் சாதம்)", "category": "Lunch", "is_vegetarian": True, "description": "Classic elumichai sadam tempered with mustard and peanuts"},
-    {"name": "Tamarind Rice (புளிச் சாதம்)", "category": "Lunch", "is_vegetarian": True, "description": "Traditional puliyodharai"},
-    {"name": "Coconut Rice (தேங்காய்ச் சாதம்)", "category": "Lunch", "is_vegetarian": True, "description": "Fragrant thengai sadam"},
-    {"name": "Curd Rice (தயிர்ச் சாதம்)", "category": "Lunch", "is_vegetarian": True, "description": "Creamy tempered thayir sadam"},
-    {"name": "Mint Rice (புதினாச் சாதம்)", "category": "Lunch", "is_vegetarian": True, "description": "Fresh pudina sadam"},
+    # ==================== BREAKFAST (16) ====================
+    {
+        "name": "Ven Pongal (வெண் பொங்கல்)",
+        "category": "Breakfast",
+        "is_vegetarian": True,
+        "description": "Traditional South Indian rice and dal pongal with ghee."
+    },
+    {
+        "name": "Milagu Pongal (மிளகு பொங்கல்)",
+        "category": "Breakfast",
+        "is_vegetarian": True,
+        "description": "Pongal seasoned with black pepper and cumin."
+    },
+    {
+        "name": "Idli (இட்லி)",
+        "category": "Breakfast",
+        "is_vegetarian": True,
+        "description": "Soft steamed rice and lentil cakes."
+    },
+    {
+        "name": "Mini Idli (மினி இட்லி)",
+        "category": "Breakfast",
+        "is_vegetarian": True,
+        "description": "Small soft steamed idlis."
+    },
+    {
+        "name": "Rava Idli (ரவை இட்லி)",
+        "category": "Breakfast",
+        "is_vegetarian": True,
+        "description": "Soft steamed semolina idlis."
+    },
+    {
+        "name": "Dosa (தோசை)",
+        "category": "Breakfast",
+        "is_vegetarian": True,
+        "description": "Crispy South Indian rice and lentil dosa."
+    },
+    {
+        "name": "Masala Dosa (மசாலா தோசை)",
+        "category": "Breakfast",
+        "is_vegetarian": True,
+        "description": "Crispy dosa filled with potato masala."
+    },
+    {
+        "name": "Ghee Roast (நெய் ரோஸ்ட்)",
+        "category": "Breakfast",
+        "is_vegetarian": True,
+        "description": "Crispy dosa roasted with ghee."
+    },
+    {
+        "name": "Uthappam (ஊத்தப்பம்)",
+        "category": "Breakfast",
+        "is_vegetarian": True,
+        "description": "Soft and thick South Indian pancake."
+    },
+    {
+        "name": "Poori (பூரி)",
+        "category": "Breakfast",
+        "is_vegetarian": True,
+        "description": "Deep-fried fluffy wheat bread."
+    },
+    {
+        "name": "Rava Upma (ரவை உப்புமா)",
+        "category": "Breakfast",
+        "is_vegetarian": True,
+        "description": "Traditional semolina upma."
+    },
+    {
+        "name": "Semiya Upma (சேமியா உப்புமா)",
+        "category": "Breakfast",
+        "is_vegetarian": True,
+        "description": "Vermicelli upma with vegetables."
+    },
+    {
+        "name": "Vegetable Kichadi (காய்கறி கிச்சடி)",
+        "category": "Breakfast",
+        "is_vegetarian": True,
+        "description": "Soft semolina kichadi with vegetables."
+    },
+    {
+        "name": "Medu Vadai (மெது வடை)",
+        "category": "Breakfast",
+        "is_vegetarian": True,
+        "description": "Crispy outside and soft inside urad dal vadai."
+    },
+    {
+        "name": "Masala Vadai (மசால் வடை)",
+        "category": "Breakfast",
+        "is_vegetarian": True,
+        "description": "Crispy chana dal masala vadai."
+    },
+    {
+        "name": "Potato Bonda (உருளைக்கிழங்கு போண்டா)",
+        "category": "Breakfast",
+        "is_vegetarian": True,
+        "description": "Spiced potato filling coated in gram flour."
+    },
 
-    # --- SWEETS ---
-    {"name": "Sakkarai Pongal (சர்க்கரைப் பொங்கல்)", "category": "Sweets", "is_vegetarian": True, "description": "Traditional jaggery and ghee sweet pongal"},
-    {"name": "Paal Payasam (பால் பாயாசம்)", "category": "Sweets", "is_vegetarian": True, "description": "Creamy milk payasam"},
-    {"name": "Semiya Payasam (சேமியா பாயாசம்)", "category": "Sweets", "is_vegetarian": True, "description": "Vermicelli payasam with cashews and raisins"},
-    {"name": "Laddu (லட்டு)", "category": "Sweets", "is_vegetarian": True, "description": "Classic boondi laddu"},
-    {"name": "Jalebi (ஜிலேபி)", "category": "Sweets", "is_vegetarian": True, "description": "Crispy saffron-soaked jalebi"},
-    {"name": "Badusha (பாதுஷா)", "category": "Sweets", "is_vegetarian": True, "description": "Flaky traditional South Indian badusha"},
-    {"name": "Gulab Jamun (குலாப் ஜாமுன்)", "category": "Sweets", "is_vegetarian": True, "description": "Soft khoya jamuns in rose-cardamom syrup"},
-    {"name": "Mysore Pak (மைசூர் பாகு)", "category": "Sweets", "is_vegetarian": True, "description": "Melt-in-the-mouth ghee Mysore pak"},
-    {"name": "Kesari (கேசரி)", "category": "Sweets", "is_vegetarian": True, "description": "Ghee-roasted rava kesari"},
-    {"name": "Carrot Halwa (கேரட் அல்வா)", "category": "Sweets", "is_vegetarian": True, "description": "Rich slow-cooked carrot halwa"},
-    {"name": "Wheat Halwa (கோதுமை அல்வா)", "category": "Sweets", "is_vegetarian": True, "description": "Traditional Tirunelveli style wheat halwa"},
-    {"name": "Poli (போளி)", "category": "Sweets", "is_vegetarian": True, "description": "Sweet paruppu/coconut stuffed poli"},
+    # ==================== LUNCH (25) ====================
+    {
+        "name": "White Rice (வெள்ளைச் சாதம்)",
+        "category": "Lunch",
+        "is_vegetarian": True,
+        "description": "Steamed white rice."
+    },
+    {
+        "name": "Sambar Rice (சாம்பார் சாதம்)",
+        "category": "Lunch",
+        "is_vegetarian": True,
+        "description": "Rice cooked with lentils and vegetables."
+    },
+    {
+        "name": "Curd Rice (தயிர் சாதம்)",
+        "category": "Lunch",
+        "is_vegetarian": True,
+        "description": "Traditional tempered rice mixed with curd."
+    },
+    {
+        "name": "Lemon Rice (எலுமிச்சை சாதம்)",
+        "category": "Lunch",
+        "is_vegetarian": True,
+        "description": "Tangy lemon-flavoured rice."
+    },
+    {
+        "name": "Tomato Rice (தக்காளி சாதம்)",
+        "category": "Lunch",
+        "is_vegetarian": True,
+        "description": "South Indian spiced tomato rice."
+    },
+    {
+        "name": "Tamarind Rice (புளியோதரை)",
+        "category": "Lunch",
+        "is_vegetarian": True,
+        "description": "Traditional tamarind-flavoured rice."
+    },
+    {
+        "name": "Coconut Rice (தேங்காய் சாதம்)",
+        "category": "Lunch",
+        "is_vegetarian": True,
+        "description": "Rice mixed with fresh coconut and seasoning."
+    },
+    {
+        "name": "Mint Rice (புதினா சாதம்)",
+        "category": "Lunch",
+        "is_vegetarian": True,
+        "description": "Aromatic mint-flavoured rice."
+    },
+    {
+        "name": "Ghee Rice (நெய் சாதம்)",
+        "category": "Lunch",
+        "is_vegetarian": True,
+        "description": "Fragrant rice cooked with ghee and spices."
+    },
+    {
+        "name": "Veg Biryani (காய்கறி பிரியாணி)",
+        "category": "Lunch",
+        "is_vegetarian": True,
+        "description": "Aromatic vegetable biryani."
+    },
+    {
+        "name": "Chicken Biryani (சிக்கன் பிரியாணி)",
+        "category": "Lunch",
+        "is_vegetarian": False,
+        "description": "Traditional aromatic chicken biryani."
+    },
+    {
+        "name": "Mutton Biryani (மட்டன் பிரியாணி)",
+        "category": "Lunch",
+        "is_vegetarian": False,
+        "description": "Slow-cooked mutton biryani."
+    },
+    {
+        "name": "Egg Biryani (முட்டை பிரியாணி)",
+        "category": "Lunch",
+        "is_vegetarian": False,
+        "description": "Spiced biryani cooked with eggs."
+    },
+    {
+        "name": "Fish Biryani (மீன் பிரியாணி)",
+        "category": "Lunch",
+        "is_vegetarian": False,
+        "description": "Traditional fish biryani."
+    },
+    {
+        "name": "Prawn Biryani (இறால் பிரியாணி)",
+        "category": "Lunch",
+        "is_vegetarian": False,
+        "description": "Coastal-style prawn biryani."
+    },
+    {
+        "name": "Chicken Curry (சிக்கன் குழம்பு)",
+        "category": "Lunch",
+        "is_vegetarian": False,
+        "description": "Traditional spicy chicken curry."
+    },
+    {
+        "name": "Mutton Curry (மட்டன் குழம்பு)",
+        "category": "Lunch",
+        "is_vegetarian": False,
+        "description": "Traditional mutton curry."
+    },
+    {
+        "name": "Fish Curry (மீன் குழம்பு)",
+        "category": "Lunch",
+        "is_vegetarian": False,
+        "description": "South Indian fish curry."
+    },
+    {
+        "name": "Egg Masala (முட்டை மசாலா)",
+        "category": "Lunch",
+        "is_vegetarian": False,
+        "description": "Boiled eggs cooked in spicy masala."
+    },
+    {
+        "name": "Paneer Butter Masala (பன்னீர் பட்டர் மசாலா)",
+        "category": "Lunch",
+        "is_vegetarian": True,
+        "description": "Paneer cubes in rich buttery tomato gravy."
+    },
+    {
+        "name": "Vegetable Kurma (காய்கறி குருமா)",
+        "category": "Lunch",
+        "is_vegetarian": True,
+        "description": "Mixed vegetables cooked in kurma gravy."
+    },
+    {
+        "name": "Sambar (சாம்பார்)",
+        "category": "Lunch",
+        "is_vegetarian": True,
+        "description": "Traditional lentil and vegetable sambar."
+    },
+    {
+        "name": "Rasam (ரசம்)",
+        "category": "Lunch",
+        "is_vegetarian": True,
+        "description": "Traditional South Indian spiced rasam."
+    },
+    {
+        "name": "Vegetable Poriyal (காய்கறி பொரியல்)",
+        "category": "Lunch",
+        "is_vegetarian": True,
+        "description": "South Indian vegetable stir-fry."
+    },
+    {
+        "name": "Potato Fry (உருளைக்கிழங்கு வறுவல்)",
+        "category": "Lunch",
+        "is_vegetarian": True,
+        "description": "Spicy potato fry."
+    },
 
-    # --- BREAKFAST (Pongal, Idli, Dosa, Poori, Vadai, Bonda) ---
-    {"name": "Ven Pongal (வெண் பொங்கல்)", "category": "Breakfast", "is_vegetarian": True, "description": "Classic ghee-tempered ven pongal"},
-    {"name": "Milagu Pongal (மிளகு பொங்கல்)", "category": "Breakfast", "is_vegetarian": True, "description": "Black pepper and cumin spiced pongal"},
-    {"name": "Ghee Pongal (நெய் பொங்கல்)", "category": "Breakfast", "is_vegetarian": True, "description": "Rich ghee pongal"},
-    {"name": "Idli (இட்லி)", "category": "Breakfast", "is_vegetarian": True, "description": "Soft steamed rice-lentil idlis"},
-    {"name": "Mini Idli (மினி இட்லி)", "category": "Breakfast", "is_vegetarian": True, "description": "Bite-sized mini idlis"},
-    {"name": "Dosa (தோசை)", "category": "Breakfast", "is_vegetarian": True, "description": "Crispy golden dosa"},
-    {"name": "Masala Dosa (மசாலா தோசை)", "category": "Breakfast", "is_vegetarian": True, "description": "Dosa stuffed with spiced potato masala"},
-    {"name": "Ghee Dosa (நெய் தோசை)", "category": "Breakfast", "is_vegetarian": True, "description": "Crispy ghee roast dosa"},
-    {"name": "Uthappam (ஊத்தாப்பம்)", "category": "Breakfast", "is_vegetarian": True, "description": "Thick soft uthappam"},
-    {"name": "Poori (பூரி)", "category": "Breakfast", "is_vegetarian": True, "description": "Fluffy whole-wheat poori"},
-    {"name": "Medu Vadai (மெது வடை)", "category": "Breakfast", "is_vegetarian": True, "description": "Crispy urad dal medu vadai"},
-    {"name": "Masala Vadai (மசால் வடை)", "category": "Breakfast", "is_vegetarian": True, "description": "Crunchy chana dal masala vadai"},
-    {"name": "Paruppu Vadai (பருப்பு வடை)", "category": "Breakfast", "is_vegetarian": True, "description": "Traditional lentil paruppu vadai"},
-    {"name": "Masala Bonda (மசாலா போண்டா)", "category": "Breakfast", "is_vegetarian": True, "description": "Spiced gram flour masala bonda"},
-    {"name": "Potato Bonda (உருளைக்கிழங்கு போண்டா)", "category": "Breakfast", "is_vegetarian": True, "description": "Crispy urulaikizhangu bonda"},
+    # ==================== DINNER (8) ====================
+    {
+        "name": "Parotta (பரோட்டா)",
+        "category": "Dinner",
+        "is_vegetarian": True,
+        "description": "Flaky layered South Indian parotta."
+    },
+    {
+        "name": "Chapathi (சப்பாத்தி)",
+        "category": "Dinner",
+        "is_vegetarian": True,
+        "description": "Soft whole-wheat flatbread."
+    },
+    {
+        "name": "Phulka (புல்கா)",
+        "category": "Dinner",
+        "is_vegetarian": True,
+        "description": "Soft puffed whole-wheat bread."
+    },
+    {
+        "name": "Veg Kothu Parotta (சைவ கொத்து பரோட்டா)",
+        "category": "Dinner",
+        "is_vegetarian": True,
+        "description": "Chopped parotta tossed with vegetables and spices."
+    },
+    {
+        "name": "Egg Kothu Parotta (முட்டை கொத்து பரோட்டா)",
+        "category": "Dinner",
+        "is_vegetarian": False,
+        "description": "Chopped parotta tossed with eggs and spices."
+    },
+    {
+        "name": "Chicken Kothu Parotta (சிக்கன் கொத்து பரோட்டா)",
+        "category": "Dinner",
+        "is_vegetarian": False,
+        "description": "Chopped parotta tossed with chicken and spices."
+    },
+    {
+        "name": "Idiyappam (இடியாப்பம்)",
+        "category": "Dinner",
+        "is_vegetarian": True,
+        "description": "Soft steamed rice string hoppers."
+    },
+    {
+        "name": "Appam (ஆப்பம்)",
+        "category": "Dinner",
+        "is_vegetarian": True,
+        "description": "Soft-centred fermented rice and coconut pancake."
+    },
 
-    # --- DINNER (Tiffin & Breads) ---
-    {"name": "Parotta (பரோட்டா)", "category": "Dinner", "is_vegetarian": True, "description": "Layered flaky Malabar/Madurai parotta"},
-    {"name": "Chapathi (சப்பாத்தி)", "category": "Dinner", "is_vegetarian": True, "description": "Soft whole wheat chapathi"},
-    {"name": "Idiyappam (இடியாப்பம்)", "category": "Dinner", "is_vegetarian": True, "description": "Steamed string hoppers"},
-    {"name": "Kothu Parotta (கொத்து பரோட்டா)", "category": "Dinner", "is_vegetarian": True, "description": "Minced parotta tossed with salna and spices"},
+    # ==================== SWEETS (15) ====================
+    {
+        "name": "Sakkarai Pongal (சர்க்கரைப் பொங்கல்)",
+        "category": "Sweets",
+        "is_vegetarian": True,
+        "description": "Traditional sweet pongal with jaggery and ghee."
+    },
+    {
+        "name": "Paal Payasam (பால் பாயாசம்)",
+        "category": "Sweets",
+        "is_vegetarian": True,
+        "description": "Traditional creamy milk payasam."
+    },
+    {
+        "name": "Semiya Payasam (சேமியா பாயாசம்)",
+        "category": "Sweets",
+        "is_vegetarian": True,
+        "description": "Vermicelli payasam with cashews and raisins."
+    },
+    {
+        "name": "Laddu (லட்டு)",
+        "category": "Sweets",
+        "is_vegetarian": True,
+        "description": "Traditional sweet boondi laddu."
+    },
+    {
+        "name": "Jalebi (ஜிலேபி)",
+        "category": "Sweets",
+        "is_vegetarian": True,
+        "description": "Crispy sweet soaked in sugar syrup."
+    },
+    {
+        "name": "Badusha (பாதுஷா)",
+        "category": "Sweets",
+        "is_vegetarian": True,
+        "description": "Flaky traditional Indian sweet."
+    },
+    {
+        "name": "Gulab Jamun (குலாப் ஜாமுன்)",
+        "category": "Sweets",
+        "is_vegetarian": True,
+        "description": "Soft milk-based sweet soaked in sugar syrup."
+    },
+    {
+        "name": "Mysore Pak (மைசூர் பாகு)",
+        "category": "Sweets",
+        "is_vegetarian": True,
+        "description": "Traditional ghee-rich Mysore sweet."
+    },
+    {
+        "name": "Rava Kesari (ரவை கேசரி)",
+        "category": "Sweets",
+        "is_vegetarian": True,
+        "description": "Ghee-roasted semolina sweet."
+    },
+    {
+        "name": "Carrot Halwa (கேரட் அல்வா)",
+        "category": "Sweets",
+        "is_vegetarian": True,
+        "description": "Rich carrot halwa cooked with milk and ghee."
+    },
+    {
+        "name": "Wheat Halwa (கோதுமை அல்வா)",
+        "category": "Sweets",
+        "is_vegetarian": True,
+        "description": "Traditional Tirunelveli-style wheat halwa."
+    },
+    {
+        "name": "Poli (போளி)",
+        "category": "Sweets",
+        "is_vegetarian": True,
+        "description": "Sweet paruppu or coconut stuffed poli."
+    },
+    {
+        "name": "Coconut Burfi (தேங்காய் பர்பி)",
+        "category": "Sweets",
+        "is_vegetarian": True,
+        "description": "Traditional coconut-based sweet."
+    },
+    {
+        "name": "Jangiri (ஜாங்கிரி)",
+        "category": "Sweets",
+        "is_vegetarian": True,
+        "description": "Traditional sweet soaked in sugar syrup."
+    },
+    {
+        "name": "Rasgulla (ரசகுல்லா)",
+        "category": "Sweets",
+        "is_vegetarian": True,
+        "description": "Soft spongy milk-based sweet balls."
+    }
 ]
 
 async def seed():

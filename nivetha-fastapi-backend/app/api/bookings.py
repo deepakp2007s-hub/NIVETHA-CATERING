@@ -6,7 +6,7 @@ from typing import Literal, Optional
 from bson import ObjectId
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from fastapi.security import OAuth2PasswordBearer
-from pydantic import BaseModel, Field, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 from pymongo import ReturnDocument
 from pymongo.errors import PyMongoError
 
@@ -96,7 +96,7 @@ class BookingCreate(BaseModel):
 
 
 class BookingStatusUpdate(BaseModel):
-    status: Literal["confirmed", "rejected", "completed"]
+    status: Literal["confirmed", "rejected", "completed", "cancelled"]
     owner_note: Optional[str] = Field(default=None, max_length=1000)
 
 
@@ -173,10 +173,23 @@ def serialize_booking(booking: dict) -> dict:
     result = dict(booking)
     result["id"] = str(result.pop("_id", ""))
 
+    # Backward compatibility: if an older record was marked status="deleted",
+    # expose it cleanly as "cancelled" to clients instead of breaking UI badges.
+    if result.get("status") == "deleted":
+        result["status"] = "cancelled"
+
+    result["hidden_for_owner"] = bool(result.get("hidden_for_owner", False))
+
     if isinstance(result.get("customer_id"), ObjectId):
         result["customer_id"] = str(result["customer_id"])
 
-    for key in ("created_at", "updated_at", "event_date", "deleted_at"):
+    for key in (
+        "created_at",
+        "updated_at",
+        "event_date",
+        "deleted_at",
+        "owner_hidden_at",
+    ):
         value = result.get(key)
 
         if isinstance(value, (datetime, date)):
@@ -338,14 +351,25 @@ async def notify_safely(
     )
 
 
+def owner_visible_query(extra: Optional[dict] = None) -> dict:
+    """Filter out bookings hidden/soft-deleted by owner."""
+    query: dict = {
+        "hidden_for_owner": {"$ne": True},
+        "status": {"$ne": "deleted"},
+    }
+    if extra:
+        query.update(extra)
+    return query
+
+
 def booking_query_for_customer(
     booking_id: str,
     customer_id: str,
 ) -> dict:
+    """Customer always sees their bookings even if owner soft-deleted them."""
     return {
         "_id": ObjectId(booking_id),
         "customer_id": ObjectId(customer_id),
-        "status": {"$ne": "deleted"},
     }
 
 
@@ -455,6 +479,7 @@ async def create_booking(
             "customer_email": customer.get("email", ""),
             "customer_phone": customer.get("phone", ""),
             "status": "pending",
+            "hidden_for_owner": False,
             "owner_note": None,
             "created_at": now,
             "updated_at": now,
@@ -504,9 +529,10 @@ async def create_booking(
 
 
 # ---------------------------------------------------------------------------
-# CUSTOMER: MY BOOKINGS (PAGINATED)
+# CUSTOMER: MY BOOKINGS (COMMON ALIASES /my & /my-bookings)
 # ---------------------------------------------------------------------------
 
+@router.get("/my")
 @router.get("/my-bookings")
 async def get_my_bookings(
     page: int = Query(default=1, ge=1),
@@ -514,9 +540,9 @@ async def get_my_bookings(
     customer_id: str = Depends(get_customer_id),
 ):
     try:
+        # Customer retains full booking history even if hidden_for_owner=True
         query = {
             "customer_id": ObjectId(customer_id),
-            "status": {"$ne": "deleted"},
         }
 
         total = await bookings.count_documents(query)
@@ -718,11 +744,12 @@ async def cancel_booking(
 
 
 # ---------------------------------------------------------------------------
-# OWNER / ADMIN: GET BOOKINGS AT COLLECTION ROOT (PAGINATED)
+# OWNER / ADMIN: GET BOOKINGS (COMMON /bookings & /bookings/owner/all)
 # ---------------------------------------------------------------------------
 
 @router.get("", summary="Get all bookings for owner or admin")
 @router.get("/", summary="Get all bookings for owner or admin")
+@router.get("/owner/all", summary="Get all bookings for owner or admin")
 async def get_bookings_for_owner(
     status_filter: Optional[BookingStatus] = None,
     page: int = Query(default=1, ge=1),
@@ -730,7 +757,7 @@ async def get_bookings_for_owner(
     user: dict = Depends(require_owner_or_admin),
 ):
     try:
-        query = {"status": {"$ne": "deleted"}}
+        query = owner_visible_query()
 
         if status_filter:
             query["status"] = status_filter
@@ -775,59 +802,11 @@ async def get_bookings_for_owner(
 
 
 # ---------------------------------------------------------------------------
-# OWNER: GET ALL BOOKINGS (PAGINATED)
+# OWNER / ADMIN: SOFT DELETE BOOKING (HIDDEN FOR OWNER ONLY, VISIBLE TO CUSTOMER)
 # ---------------------------------------------------------------------------
 
-@router.get("/owner/all")
-async def get_all_bookings(
-    status_filter: Optional[BookingStatus] = None,
-    page: int = Query(default=1, ge=1),
-    limit: int = Query(default=20, ge=1, le=100),
-    user: dict = Depends(require_owner_or_admin),
-):
-    try:
-        query = {"status": {"$ne": "deleted"}}
-
-        if status_filter:
-            query["status"] = status_filter
-
-        total = await bookings.count_documents(query)
-
-        cursor = (
-            bookings.find(query)
-            .sort("created_at", -1)
-            .skip((page - 1) * limit)
-            .limit(limit)
-        )
-
-        results = [
-            serialize_booking(booking)
-            async for booking in cursor
-        ]
-
-        return {
-            "success": True,
-            "count": len(results),
-            "total": total,
-            "page": page,
-            "limit": limit,
-            "total_pages": (total + limit - 1) // limit,
-            "bookings": results,
-        }
-
-    except PyMongoError:
-        logger.exception("Database error while fetching all bookings")
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail="Unable to fetch bookings",
-        )
-
-
-# ---------------------------------------------------------------------------
-# OWNER / ADMIN: SOFT DELETE BOOKING
-# ---------------------------------------------------------------------------
-
-@router.delete("/owner/{booking_id}", summary="Soft delete a booking")
+@router.delete("/{booking_id}", summary="Soft delete a booking for owner")
+@router.delete("/owner/{booking_id}", summary="Soft delete a booking for owner")
 async def soft_delete_booking(
     booking_id: str,
     user: dict = Depends(require_owner_or_admin),
@@ -851,23 +830,30 @@ async def soft_delete_booking(
                 detail="Booking not found",
             )
 
-        if existing.get("status") == "deleted":
+        if existing.get("hidden_for_owner") is True or existing.get("status") == "deleted":
             raise HTTPException(
                 status_code=status.HTTP_409_CONFLICT,
                 detail="Booking is already deleted",
             )
 
         now = datetime.now(timezone.utc)
+        current_status = existing.get("status", "pending")
+        # Keep confirmed/completed/rejected/cancelled intact for the customer;
+        # only transition an untouched pending booking to cancelled.
+        next_customer_status = (
+            "cancelled" if current_status == "pending" else current_status
+        )
 
         updated = await bookings.find_one_and_update(
             {
                 "_id": booking_object_id,
-                "status": {"$ne": "deleted"},
+                "hidden_for_owner": {"$ne": True},
             },
             {
                 "$set": {
-                    "status": "deleted",
-                    "deleted_at": now,
+                    "status": next_customer_status,
+                    "hidden_for_owner": True,
+                    "owner_hidden_at": now,
                     "deleted_by": user.get("sub"),
                     "updated_at": now,
                 }
@@ -883,7 +869,7 @@ async def soft_delete_booking(
 
         return {
             "success": True,
-            "message": "Booking deleted successfully",
+            "message": "Booking removed from owner dashboard",
             "booking": serialize_booking(updated),
         }
 
@@ -921,10 +907,9 @@ async def get_owner_booking(
         )
 
     try:
-        booking = await bookings.find_one({
-            "_id": ObjectId(booking_id),
-            "status": {"$ne": "deleted"},
-        })
+        booking = await bookings.find_one(
+            owner_visible_query({"_id": ObjectId(booking_id)})
+        )
 
         if not booking:
             raise HTTPException(
@@ -949,9 +934,10 @@ async def get_owner_booking(
 
 
 # ---------------------------------------------------------------------------
-# OWNER: CONFIRM / REJECT / COMPLETE
+# OWNER: CONFIRM / REJECT / COMPLETE / CANCEL
 # ---------------------------------------------------------------------------
 
+@router.patch("/{booking_id}/status")
 @router.patch("/owner/{booking_id}/status")
 async def update_booking_status(
     booking_id: str,
@@ -967,10 +953,9 @@ async def update_booking_status(
     try:
         booking_object_id = ObjectId(booking_id)
 
-        existing = await bookings.find_one({
-            "_id": booking_object_id,
-            "status": {"$ne": "deleted"},
-        })
+        existing = await bookings.find_one(
+            owner_visible_query({"_id": booking_object_id})
+        )
 
         if not existing:
             raise HTTPException(
@@ -981,8 +966,8 @@ async def update_booking_status(
         current_status = existing.get("status", "pending")
 
         allowed_transitions = {
-            "pending": {"confirmed", "rejected"},
-            "confirmed": {"completed"},
+            "pending": {"confirmed", "rejected", "cancelled"},
+            "confirmed": {"completed", "cancelled"},
         }
 
         if data.status not in allowed_transitions.get(

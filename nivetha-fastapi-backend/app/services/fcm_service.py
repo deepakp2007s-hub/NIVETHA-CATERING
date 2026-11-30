@@ -1,11 +1,12 @@
+import json
 import logging
 import os
 from pathlib import Path
 from threading import Lock
-from typing import Iterable, Optional
+from typing import Any, Iterable, Optional
 
 import firebase_admin
-from firebase_admin import credentials, messaging
+from firebase_admin import credentials, exceptions, messaging
 
 
 logger = logging.getLogger("nivetha_catering.fcm")
@@ -13,6 +14,7 @@ _INITIALIZATION_LOCK = Lock()
 DEFAULT_CREDENTIALS_FILENAME = (
     "nivetha-catering-firebase-adminsdk-fbsvc-14ada43752.json"
 )
+DEFAULT_ANDROID_CHANNEL_ID = "nivetha_catering_alerts"
 
 
 def _resolve_credentials_path() -> Optional[str]:
@@ -20,7 +22,7 @@ def _resolve_credentials_path() -> Optional[str]:
     backend_root = Path(__file__).resolve().parents[2]
     search_roots = list(dict.fromkeys([Path.cwd(), backend_root]))
 
-    configured_path = os.getenv("FIREBASE_CREDENTIALS_PATH")
+    configured_path = (os.getenv("FIREBASE_CREDENTIALS_PATH") or "").strip()
     if configured_path:
         configured = Path(configured_path).expanduser()
         candidates = (
@@ -45,6 +47,20 @@ def _resolve_credentials_path() -> Optional[str]:
     return None
 
 
+def _build_credential() -> Optional[credentials.Certificate]:
+    """Build Firebase certificate from env JSON string first, then file path."""
+    raw_json = (os.getenv("FIREBASE_CREDENTIALS_JSON") or "").strip()
+    if raw_json:
+        parsed_dict: dict[str, Any] = json.loads(raw_json)
+        return credentials.Certificate(parsed_dict)
+
+    credential_path = _resolve_credentials_path()
+    if credential_path:
+        return credentials.Certificate(credential_path)
+
+    return None
+
+
 def _init_firebase() -> bool:
     """Initialize the default Firebase app once per Python process."""
     if firebase_admin._apps:
@@ -54,22 +70,41 @@ def _init_firebase() -> bool:
         if firebase_admin._apps:
             return True
 
-        credential_path = _resolve_credentials_path()
-        if not credential_path:
-            logger.warning(
-                "Firebase Admin credentials were not found; push notifications are disabled."
-            )
-            return False
-
         try:
-            firebase_admin.initialize_app(
-                credentials.Certificate(credential_path)
-            )
-            logger.info("Firebase Admin initialized using %s", credential_path)
+            cert = _build_credential()
+            if cert is None:
+                logger.warning(
+                    "Firebase Admin credentials were not found; push notifications are disabled."
+                )
+                return False
+
+            firebase_admin.initialize_app(cert)
+            logger.info("Firebase Admin initialized successfully.")
             return True
         except Exception:
             logger.exception("Firebase Admin initialization failed.")
             return False
+
+
+def is_invalid_fcm_token_error(exc: Exception) -> bool:
+    """Return True when FCM indicates the registration token is stale or invalid."""
+    if isinstance(exc, messaging.UnregisteredError):
+        return True
+
+    if isinstance(exc, exceptions.FirebaseError):
+        code = (getattr(exc, "code", "") or "").upper()
+        if code in {"UNREGISTERED", "INVALID_ARGUMENT"}:
+            return True
+
+    message = str(exc).lower()
+    return any(
+        marker in message
+        for marker in (
+            "requested entity was not found",
+            "not a valid fcm registration token",
+            "registration token is not registered",
+        )
+    )
 
 
 def send_fcm_notification(
@@ -85,6 +120,8 @@ def send_fcm_notification(
     """
     if not isinstance(token, str) or not token.strip():
         return None
+
+    clean_token = token.strip()
 
     try:
         if not _init_firebase():
@@ -102,14 +139,26 @@ def send_fcm_notification(
                 body=body,
             ),
             data=string_data,
-            token=token.strip(),
+            android=messaging.AndroidConfig(
+                priority="high",
+                notification=messaging.AndroidNotification(
+                    sound="default",
+                    channel_id=DEFAULT_ANDROID_CHANNEL_ID,
+                ),
+            ),
+            token=clean_token,
         )
         message_id = messaging.send(message, app=firebase_admin.get_app())
         logger.info("FCM notification sent successfully.")
         return message_id
 
-    except Exception:
-        logger.exception("Failed to send FCM push notification.")
+    except Exception as exc:
+        if is_invalid_fcm_token_error(exc):
+            logger.warning(
+                "Invalid or unregistered FCM token detected; clean up stale token."
+            )
+        else:
+            logger.exception("Failed to send FCM push notification.")
         return None
 
 

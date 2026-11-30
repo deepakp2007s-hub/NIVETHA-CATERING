@@ -30,7 +30,7 @@ owner_tokens_collection = owner_db["fcm_tokens"]
 
 class RegisterTokenRequest(BaseModel):
     fcm_token: str = Field(min_length=1, max_length=4096)
-    platform: Literal["android", "web", "ios"] = Field(default="android")
+    platform: Literal["android", "web", "ios"] = Field(default="web")
 
     @field_validator("fcm_token")
     @classmethod
@@ -93,11 +93,12 @@ async def get_current_user(
 
 
 # ---------------------------------------------------------------------------
-# REGISTER DEVICE FCM TOKEN
-# POST /api/v1/notifications/register-token
+# REGISTER DEVICE FCM TOKEN (COMMON FOR CUSTOMER APP & ANNA WEB)
+# POST /api/v1/notifications/register-token & /fcm-token
 # ---------------------------------------------------------------------------
 
 @router.post("/register-token")
+@router.post("/fcm-token")
 async def register_fcm_token(
     payload: RegisterTokenRequest,
     user: dict = Depends(get_current_user),
@@ -132,12 +133,9 @@ async def register_fcm_token(
                 )
 
         else:
+            # Store by unique fcm_token so multiple owner devices/browsers work
             await owner_tokens_collection.update_one(
-                {
-                    "user_id": user_id,
-                    "role": role,
-                    "platform": payload.platform,
-                },
+                {"fcm_token": payload.fcm_token},
                 {
                     "$set": {
                         "user_id": user_id,
@@ -153,6 +151,7 @@ async def register_fcm_token(
         return {
             "success": True,
             "message": "FCM token registered successfully",
+            "role": role,
         }
 
     except HTTPException:
@@ -175,7 +174,7 @@ def get_notification_filter(
 ) -> dict:
     role = user["role"]
 
-    query = {}
+    query: dict = {}
 
     if notification_id:
         if not ObjectId.is_valid(notification_id):
@@ -190,10 +189,7 @@ def get_notification_filter(
         query["recipient_role"] = "customer"
         query["customer_id"] = user["user_id"]
 
-    elif role == "owner":
-        query["recipient_role"] = "owner"
-
-    elif role == "admin":
+    elif role in {"owner", "admin"}:
         query["recipient_role"] = {"$in": ["owner", "admin"]}
 
     return query
@@ -217,7 +213,7 @@ def serialize_notification(notification: dict) -> dict:
         "booking_id": notification.get("booking_id"),
         "title": notification.get("title", ""),
         "message": notification.get("message", ""),
-        "is_read": notification.get("is_read", False),
+        "is_read": bool(notification.get("is_read", False)),
         "created_at": (
             created_at.isoformat()
             if isinstance(created_at, datetime)
@@ -227,11 +223,13 @@ def serialize_notification(notification: dict) -> dict:
 
 
 # ---------------------------------------------------------------------------
-# GET MY NOTIFICATIONS
-# GET /api/v1/notifications/my-notifications
+# GET MY NOTIFICATIONS (COMMON /notifications, /notifications/, /my-notifications)
 # ---------------------------------------------------------------------------
 
+@router.get("")
+@router.get("/")
 @router.get("/my-notifications")
+@router.get("/owner")
 async def get_my_notifications(
     unread_only: bool = False,
     page: int = Query(default=1, ge=1),
@@ -304,6 +302,43 @@ async def get_unread_count(
 
 
 # ---------------------------------------------------------------------------
+# MARK ALL NOTIFICATIONS AS READ (MUST COME BEFORE /{notification_id}/read)
+# PATCH /api/v1/notifications/read-all
+# ---------------------------------------------------------------------------
+
+@router.patch("/read-all")
+async def mark_all_notifications_as_read(
+    user: dict = Depends(get_current_user),
+):
+    try:
+        query = get_notification_filter(user)
+        query["is_read"] = False
+
+        result = await notifications.update_many(
+            query,
+            {
+                "$set": {
+                    "is_read": True,
+                    "read_at": datetime.now(timezone.utc),
+                }
+            },
+        )
+
+        return {
+            "success": True,
+            "message": "All notifications marked as read",
+            "updated_count": result.modified_count,
+        }
+
+    except PyMongoError:
+        logger.exception("Failed to mark all notifications as read")
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Unable to update notifications",
+        )
+
+
+# ---------------------------------------------------------------------------
 # MARK SINGLE NOTIFICATION AS READ
 # PATCH /api/v1/notifications/{notification_id}/read
 # ---------------------------------------------------------------------------
@@ -346,43 +381,6 @@ async def mark_notification_as_read(
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail="Unable to update notification",
-        )
-
-
-# ---------------------------------------------------------------------------
-# MARK ALL NOTIFICATIONS AS READ
-# PATCH /api/v1/notifications/read-all
-# ---------------------------------------------------------------------------
-
-@router.patch("/read-all")
-async def mark_all_notifications_as_read(
-    user: dict = Depends(get_current_user),
-):
-    try:
-        query = get_notification_filter(user)
-        query["is_read"] = False
-
-        result = await notifications.update_many(
-            query,
-            {
-                "$set": {
-                    "is_read": True,
-                    "read_at": datetime.now(timezone.utc),
-                }
-            },
-        )
-
-        return {
-            "success": True,
-            "message": "All notifications marked as read",
-            "updated_count": result.modified_count,
-        }
-
-    except PyMongoError:
-        logger.exception("Failed to mark all notifications as read")
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail="Unable to update notifications",
         )
 
 

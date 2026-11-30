@@ -3,10 +3,9 @@ from datetime import datetime, timezone
 from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
-from fastapi.security import OAuth2PasswordBearer
 from pymongo.errors import PyMongoError
 
-from app.core.security import decode_access_token
+from app.core.security import require_roles
 from app.db.mongo import customer_db
 
 
@@ -17,46 +16,27 @@ router = APIRouter(
     tags=["Reports"],
 )
 
-oauth2_scheme = OAuth2PasswordBearer(
-    tokenUrl="/api/v1/auth/owner/login"
-)
-
 bookings = customer_db["bookings"]
 customers = customer_db["customers"]
 foods = customer_db["foods"]
 
+owner_or_admin_dep = require_roles("owner", "admin")
 
-# ---------------------------------------------------------------------------
-# AUTHENTICATION
-# ---------------------------------------------------------------------------
+ALLOWED_BOOKING_STATUSES = {
+    "pending",
+    "confirmed",
+    "rejected",
+    "completed",
+    "cancelled",
+}
 
-async def require_owner_or_admin(
-    token: str = Depends(oauth2_scheme),
-) -> dict:
-    try:
-        payload = decode_access_token(token)
-
-        if not payload:
-            raise HTTPException(
-                status_code=status.HTTP_401_UNAUTHORIZED,
-                detail="Invalid or expired token",
-            )
-
-        if payload.get("role") not in {"owner", "admin"}:
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail="Owner or admin access required",
-            )
-
-        return payload
-
-    except HTTPException:
-        raise
-    except Exception:
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Authentication failed",
-        )
+NORMALIZED_STATUS_EXPR = {
+    "$cond": [
+        {"$eq": ["$status", "deleted"]},
+        "cancelled",
+        "$status",
+    ]
+}
 
 
 # ---------------------------------------------------------------------------
@@ -66,7 +46,7 @@ async def require_owner_or_admin(
 
 @router.get("/summary")
 async def get_dashboard_summary(
-    user: dict = Depends(require_owner_or_admin),
+    user: dict = Depends(owner_or_admin_dep),
 ):
     try:
         total_bookings = await bookings.count_documents({})
@@ -83,10 +63,12 @@ async def get_dashboard_summary(
             "status": "completed",
         })
         cancelled_bookings = await bookings.count_documents({
-            "status": "cancelled",
+            "status": {"$in": ["cancelled", "deleted"]},
         })
 
-        total_customers = await customers.count_documents({})
+        total_customers = await customers.count_documents({
+            "is_deleted": {"$ne": True},
+        })
         total_foods = await foods.count_documents({})
         available_foods = await foods.count_documents({
             "is_available": True,
@@ -128,37 +110,30 @@ async def get_dashboard_summary(
 @router.get("/bookings")
 async def get_booking_report(
     status_filter: Optional[str] = Query(default=None, alias="status"),
-    user: dict = Depends(require_owner_or_admin),
+    user: dict = Depends(owner_or_admin_dep),
 ):
-    allowed_statuses = {
-        "pending",
-        "confirmed",
-        "rejected",
-        "completed",
-        "cancelled",
-    }
-
-    if status_filter and status_filter not in allowed_statuses:
+    if status_filter and status_filter not in ALLOWED_BOOKING_STATUSES:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Invalid booking status",
         )
 
     try:
-        match_stage = {}
+        pipeline = [
+            {
+                "$addFields": {
+                    "normalized_status": NORMALIZED_STATUS_EXPR,
+                }
+            },
+        ]
 
         if status_filter:
-            match_stage["status"] = status_filter
-
-        pipeline = []
-
-        if match_stage:
-            pipeline.append({"$match": match_stage})
+            pipeline.append({"$match": {"normalized_status": status_filter}})
 
         pipeline.extend([
             {
                 "$group": {
-                    "_id": "$status",
+                    "_id": "$normalized_status",
                     "count": {"$sum": 1},
                 }
             },
@@ -178,7 +153,7 @@ async def get_booking_report(
         }
 
         for item in result:
-            if item["_id"] in status_counts:
+            if item.get("_id") in status_counts:
                 status_counts[item["_id"]] = item["count"]
 
         return {
@@ -203,7 +178,7 @@ async def get_booking_report(
 @router.get("/popular-foods")
 async def get_popular_foods(
     limit: int = Query(default=10, ge=1, le=100),
-    user: dict = Depends(require_owner_or_admin),
+    user: dict = Depends(owner_or_admin_dep),
 ):
     try:
         pipeline = [
@@ -295,19 +270,20 @@ async def get_monthly_booking_report(
         ge=2000,
         le=2100,
     ),
-    user: dict = Depends(require_owner_or_admin),
+    user: dict = Depends(owner_or_admin_dep),
 ):
     try:
         pipeline = [
             {
                 "$addFields": {
+                    "normalized_status": NORMALIZED_STATUS_EXPR,
                     "parsed_event_date": {
                         "$dateFromString": {
                             "dateString": "$event_date",
                             "onError": None,
                             "onNull": None,
                         }
-                    }
+                    },
                 }
             },
             {
@@ -325,7 +301,7 @@ async def get_monthly_booking_report(
                         "month": {
                             "$month": "$parsed_event_date",
                         },
-                        "status": "$status",
+                        "status": "$normalized_status",
                     },
                     "count": {
                         "$sum": 1,
@@ -389,7 +365,7 @@ async def get_monthly_booking_report(
 
 @router.get("/function-types")
 async def get_function_type_report(
-    user: dict = Depends(require_owner_or_admin),
+    user: dict = Depends(owner_or_admin_dep),
 ):
     try:
         pipeline = [
@@ -441,7 +417,7 @@ async def get_function_type_report(
 
 @router.get("/meal-types")
 async def get_meal_type_report(
-    user: dict = Depends(require_owner_or_admin),
+    user: dict = Depends(owner_or_admin_dep),
 ):
     try:
         pipeline = [

@@ -1,4 +1,3 @@
-
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { Link, useLocation } from "react-router-dom";
 import {
@@ -9,7 +8,6 @@ import {
   Users,
   Clock3,
   CheckCircle2,
-  XCircle,
   AlertCircle,
   ClipboardList,
   Trash2,
@@ -18,7 +16,6 @@ import {
   ArrowUpRight,
   Sparkles,
   CalendarCheck,
-  Check,
   X,
 } from "lucide-react";
 import api from "../services/api";
@@ -39,8 +36,17 @@ const getValue = (...values) =>
 const getBookingId = (booking) =>
   String(booking?._id || booking?.id || "");
 
-const getStatus = (booking) =>
-  String(booking?.status || "pending").trim().toLowerCase();
+const getStatus = (booking) => {
+  const normalized = String(booking?.status || "pending").trim().toLowerCase();
+  return normalized === "deleted" ? "cancelled" : normalized;
+};
+
+const isHiddenForOwner = (booking) =>
+  Boolean(
+    booking?.hidden_for_owner ||
+      booking?.hiddenForOwner ||
+      String(booking?.status || "").trim().toLowerCase() === "deleted"
+  );
 
 const getCustomerName = (booking) =>
   getValue(
@@ -184,11 +190,30 @@ export default function Bookings() {
 
       setError("");
 
-      const response = await api.get("/bookings/");
-      const result = getBookingList(response);
+      const endpoints = ["/bookings/owner/all", "/bookings/", "/bookings"];
+      let response = null;
+      let lastError = null;
 
+      for (const endpoint of endpoints) {
+        try {
+          response = await api.get(endpoint);
+          break;
+        } catch (err) {
+          lastError = err;
+          const code = err?.response?.status;
+          if (code !== 404 && code !== 405) {
+            throw err;
+          }
+        }
+      }
+
+      if (!response) {
+        throw lastError || new Error("Unable to load bookings.");
+      }
+
+      const result = getBookingList(response);
       setBookings(
-        result.filter((booking) => getStatus(booking) !== "deleted")
+        result.filter((booking) => !isHiddenForOwner(booking))
       );
     } catch (err) {
       setError(getErrorMessage(err));
@@ -218,15 +243,38 @@ export default function Bookings() {
     setSuccess("");
 
     try {
-      await api.delete(
-        `/bookings/owner/${encodeURIComponent(bookingId)}`
-      );
+      const encodedId = encodeURIComponent(bookingId);
+      const deleteEndpoints = [
+        `/bookings/owner/${encodedId}`,
+        `/bookings/${encodedId}`,
+      ];
+
+      let deleted = false;
+      let lastError = null;
+
+      for (const endpoint of deleteEndpoints) {
+        try {
+          await api.delete(endpoint);
+          deleted = true;
+          break;
+        } catch (err) {
+          lastError = err;
+          const code = err?.response?.status;
+          if (code !== 404 && code !== 405) {
+            throw err;
+          }
+        }
+      }
+
+      if (!deleted) {
+        throw lastError || new Error("Unable to delete booking.");
+      }
 
       setBookings((previous) =>
         previous.filter((item) => getBookingId(item) !== bookingId)
       );
 
-      setSuccess("Booking deleted successfully.");
+      setSuccess("Booking hidden from owner list (soft-deleted).");
       setDeleteTarget(null);
     } catch (err) {
       setError(getErrorMessage(err));

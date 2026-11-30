@@ -1,4 +1,3 @@
-
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useNavigate, useParams } from "react-router-dom";
 import {
@@ -22,11 +21,22 @@ import {
 import api from "../services/api";
 import "./BookingDetails.css";
 
-const getErrorMessage = (error) =>
-  error?.response?.data?.detail ||
-  error?.response?.data?.message ||
-  error?.message ||
-  "Unable to complete the request. Please try again.";
+const getErrorMessage = (error) => {
+  const detail = error?.response?.data?.detail;
+
+  if (typeof detail === "string") return detail;
+
+  if (Array.isArray(detail)) {
+    return detail.map((item) => item.msg || "Invalid data").join(", ");
+  }
+
+  return (
+    error?.response?.data?.message ||
+    error?.response?.data?.error ||
+    error?.message ||
+    "Unable to complete the request. Please try again."
+  );
+};
 
 const getBookingId = (booking) =>
   String(booking?._id || booking?.id || "");
@@ -132,8 +142,17 @@ const getFoodItems = (booking) => {
   return Array.isArray(items) ? items : [];
 };
 
-const getStatus = (booking) =>
-  String(booking?.status || "pending").toLowerCase();
+const getStatus = (booking) => {
+  const normalized = String(booking?.status || "pending").trim().toLowerCase();
+  return normalized === "deleted" ? "cancelled" : normalized;
+};
+
+const isBookingDeletedForOwner = (booking) =>
+  Boolean(
+    booking?.hidden_for_owner ||
+      booking?.hiddenForOwner ||
+      String(booking?.status || "").trim().toLowerCase() === "deleted"
+  );
 
 const getAvailableStatuses = (status) => {
   switch (status) {
@@ -176,9 +195,31 @@ export default function BookingDetails() {
     setError("");
 
     try {
-      const response = await api.get(
-        `/bookings/owner/${encodeURIComponent(id)}`
-      );
+      const encodedId = encodeURIComponent(id);
+      const endpoints = [
+        `/bookings/owner/${encodedId}`,
+        `/bookings/${encodedId}`,
+      ];
+
+      let response = null;
+      let lastError = null;
+
+      for (const endpoint of endpoints) {
+        try {
+          response = await api.get(endpoint);
+          break;
+        } catch (err) {
+          lastError = err;
+          const code = err?.response?.status;
+          if (code !== 404 && code !== 405) {
+            throw err;
+          }
+        }
+      }
+
+      if (!response) {
+        throw lastError || new Error("Booking details were not found.");
+      }
 
       const data = response?.data;
       const result =
@@ -191,8 +232,8 @@ export default function BookingDetails() {
         throw new Error("Booking details were not found.");
       }
 
-      if (getStatus(result) === "deleted") {
-        throw new Error("This booking has already been deleted.");
+      if (isBookingDeletedForOwner(result)) {
+        throw new Error("This booking has been hidden/deleted for owner.");
       }
 
       setBooking(result);
@@ -241,10 +282,31 @@ export default function BookingDetails() {
     setSuccess("");
 
     try {
-      const response = await api.patch(
-        `/bookings/owner/${encodeURIComponent(bookingId)}/status`,
-        { status: nextStatus }
-      );
+      const encodedId = encodeURIComponent(bookingId);
+      const statusEndpoints = [
+        `/bookings/owner/${encodedId}/status`,
+        `/bookings/${encodedId}/status`,
+      ];
+
+      let response = null;
+      let lastError = null;
+
+      for (const endpoint of statusEndpoints) {
+        try {
+          response = await api.patch(endpoint, { status: nextStatus });
+          break;
+        } catch (err) {
+          lastError = err;
+          const code = err?.response?.status;
+          if (code !== 404 && code !== 405) {
+            throw err;
+          }
+        }
+      }
+
+      if (!response) {
+        throw lastError || new Error("Unable to update booking status.");
+      }
 
       const updatedBooking =
         response?.data?.booking ||
@@ -292,9 +354,32 @@ export default function BookingDetails() {
     setSuccess("");
 
     try {
-      await api.delete(
-        `/bookings/owner/${encodeURIComponent(bookingId)}`
-      );
+      const encodedId = encodeURIComponent(bookingId);
+      const deleteEndpoints = [
+        `/bookings/owner/${encodedId}`,
+        `/bookings/${encodedId}`,
+      ];
+
+      let deleted = false;
+      let lastError = null;
+
+      for (const endpoint of deleteEndpoints) {
+        try {
+          await api.delete(endpoint);
+          deleted = true;
+          break;
+        } catch (err) {
+          lastError = err;
+          const code = err?.response?.status;
+          if (code !== 404 && code !== 405) {
+            throw err;
+          }
+        }
+      }
+
+      if (!deleted) {
+        throw lastError || new Error("Unable to delete booking.");
+      }
 
       setSuccess("Booking moved to deleted status successfully.");
 
@@ -390,6 +475,7 @@ export default function BookingDetails() {
         booking.extraRequirements,
         booking.requirements,
         booking.notes,
+        booking.owner_note,
         ""
       ),
       total,
@@ -639,15 +725,15 @@ export default function BookingDetails() {
                         food?.foodName ||
                         "Food item";
 
-                  const foodId =
+                  const foodKey =
                     typeof food === "object"
-                      ? food?._id || food?.id || `${foodName}-${index}`
+                      ? `${food?._id || food?.id || foodName}-${index}`
                       : `${food}-${index}`;
 
                   return (
                     <div
                       className="booking-details-food-item"
-                      key={foodId}
+                      key={foodKey}
                     >
                       <div>
                         <Utensils size={16} />

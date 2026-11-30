@@ -1,3 +1,4 @@
+import math
 import time
 from collections import defaultdict, deque
 
@@ -15,7 +16,9 @@ class SimpleRateLimiter:
     def _get_client_ip(self, request: Request) -> str:
         forwarded_for = request.headers.get("x-forwarded-for")
         if forwarded_for:
-            return forwarded_for.split(",")[0].strip()
+            first_ip = forwarded_for.split(",")[0].strip()
+            if first_ip:
+                return first_ip
 
         if request.client and request.client.host:
             return request.client.host
@@ -23,7 +26,7 @@ class SimpleRateLimiter:
         return "unknown"
 
     async def __call__(self, request: Request) -> None:
-        if settings.APP_ENV == "testing":
+        if getattr(settings, "APP_ENV", "").lower() == "testing":
             return
 
         client_ip = self._get_client_ip(request)
@@ -36,12 +39,20 @@ class SimpleRateLimiter:
             timestamps.popleft()
 
         if len(timestamps) >= self.max_requests:
+            retry_after = max(
+                1,
+                math.ceil(self.window_seconds - (now - timestamps[0])),
+            )
             raise HTTPException(
                 status_code=status.HTTP_429_TOO_MANY_REQUESTS,
                 detail="Too many attempts. Please wait a minute and try again.",
+                headers={"Retry-After": str(retry_after)},
             )
 
         timestamps.append(now)
+
+        if not timestamps and key in self._hits:
+            del self._hits[key]
 
 
 auth_rate_limiter = SimpleRateLimiter(max_requests=10, window_seconds=60)

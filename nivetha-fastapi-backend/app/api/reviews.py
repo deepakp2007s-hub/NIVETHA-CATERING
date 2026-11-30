@@ -1,15 +1,13 @@
-
 import logging
 from datetime import datetime, timezone
 from typing import Optional
 
 from bson import ObjectId
 from fastapi import APIRouter, Depends, HTTPException, Query, status
-from fastapi.security import OAuth2PasswordBearer
 from pydantic import BaseModel, ConfigDict, Field
 from pymongo.errors import PyMongoError
 
-from app.core.security import decode_access_token
+from app.core.security import get_current_token_payload, require_roles
 from app.db.mongo import customer_db
 
 
@@ -20,12 +18,10 @@ router = APIRouter(
     tags=["Reviews"],
 )
 
-oauth2_scheme = OAuth2PasswordBearer(
-    tokenUrl="/api/v1/auth/customer/login"
-)
-
 reviews = customer_db["reviews"]
 customers = customer_db["customers"]
+
+owner_or_admin_dep = require_roles("owner", "admin")
 
 
 # ---------------------------------------------------------------------------
@@ -46,47 +42,36 @@ class ReviewUpdate(BaseModel):
     comment: Optional[str] = Field(default=None, min_length=3, max_length=2000)
 
 
+class ReviewVisibilityUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    is_visible: bool
+
+
 # ---------------------------------------------------------------------------
 # AUTHENTICATION
 # ---------------------------------------------------------------------------
 
 async def get_current_customer(
-    token: str = Depends(oauth2_scheme),
+    payload: dict = Depends(get_current_token_payload),
 ) -> dict:
-    try:
-        payload = decode_access_token(token)
+    if payload.get("role") != "customer":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Customer access required",
+        )
 
-        if not payload:
-            raise HTTPException(
-                status_code=status.HTTP_401_UNAUTHORIZED,
-                detail="Invalid or expired token",
-            )
+    customer_id = str(payload.get("sub") or "").strip()
 
-        if payload.get("role") != "customer":
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail="Customer access required",
-            )
-
-        customer_id = payload.get("sub")
-
-        if not customer_id or not ObjectId.is_valid(customer_id):
-            raise HTTPException(
-                status_code=status.HTTP_401_UNAUTHORIZED,
-                detail="Invalid customer account",
-            )
-
-        return {
-            "customer_id": customer_id,
-        }
-
-    except HTTPException:
-        raise
-    except Exception:
+    if not customer_id or not ObjectId.is_valid(customer_id):
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Authentication failed",
+            detail="Invalid customer account",
         )
+
+    return {
+        "customer_id": customer_id,
+    }
 
 
 # ---------------------------------------------------------------------------
@@ -107,6 +92,7 @@ def serialize_review(review: dict) -> dict:
         "customer_name": review.get("customer_name", "Customer"),
         "rating": review.get("rating", 0),
         "comment": review.get("comment", ""),
+        "is_visible": bool(review.get("is_visible", True)),
         "created_at": (
             created_at.isoformat()
             if isinstance(created_at, datetime)
@@ -122,9 +108,10 @@ def serialize_review(review: dict) -> dict:
 
 # ---------------------------------------------------------------------------
 # GET PUBLIC REVIEWS
-# GET /api/v1/reviews/
+# GET /api/v1/reviews & GET /api/v1/reviews/
 # ---------------------------------------------------------------------------
 
+@router.get("")
 @router.get("/")
 async def get_public_reviews(
     page: int = Query(default=1, ge=1),
@@ -132,7 +119,7 @@ async def get_public_reviews(
     rating: Optional[int] = Query(default=None, ge=1, le=5),
 ):
     try:
-        query = {
+        query: dict = {
             "is_visible": {"$ne": False},
         }
 
@@ -158,7 +145,7 @@ async def get_public_reviews(
             "total": total,
             "page": page,
             "limit": limit,
-            "total_pages": (total + limit - 1) // limit,
+            "total_pages": (total + limit - 1) // limit if total else 0,
             "reviews": review_list,
         }
 
@@ -267,9 +254,10 @@ async def get_review_summary():
 
 # ---------------------------------------------------------------------------
 # CREATE REVIEW
-# POST /api/v1/reviews/
+# POST /api/v1/reviews & POST /api/v1/reviews/
 # ---------------------------------------------------------------------------
 
+@router.post("", status_code=status.HTTP_201_CREATED)
 @router.post("/", status_code=status.HTTP_201_CREATED)
 async def create_review(
     data: ReviewCreate,
@@ -280,6 +268,7 @@ async def create_review(
 
         customer = await customers.find_one({
             "_id": customer_object_id,
+            "is_deleted": {"$ne": True},
         })
 
         if not customer:
@@ -298,6 +287,13 @@ async def create_review(
                 detail="You have already submitted a review",
             )
 
+        cleaned_comment = data.comment.strip()
+        if len(cleaned_comment) < 3:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail="Comment must contain at least 3 characters",
+            )
+
         now = datetime.now(timezone.utc)
 
         review_document = {
@@ -308,7 +304,7 @@ async def create_review(
                 or "Customer"
             ),
             "rating": data.rating,
-            "comment": data.comment.strip(),
+            "comment": cleaned_comment,
             "is_visible": True,
             "created_at": now,
             "updated_at": now,
@@ -397,8 +393,14 @@ async def update_review(
             detail="At least one field is required",
         )
 
-    if "comment" in update_data:
-        update_data["comment"] = update_data["comment"].strip()
+    if "comment" in update_data and update_data["comment"] is not None:
+        cleaned_comment = update_data["comment"].strip()
+        if len(cleaned_comment) < 3:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail="Comment must contain at least 3 characters",
+            )
+        update_data["comment"] = cleaned_comment
 
     try:
         query = {
@@ -433,6 +435,57 @@ async def update_review(
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail="Unable to update review",
+        )
+
+
+# ---------------------------------------------------------------------------
+# OWNER / ADMIN: TOGGLE REVIEW VISIBILITY
+# PATCH /api/v1/reviews/{review_id}/visibility
+# ---------------------------------------------------------------------------
+
+@router.patch("/{review_id}/visibility")
+async def update_review_visibility(
+    review_id: str,
+    data: ReviewVisibilityUpdate,
+    user: dict = Depends(owner_or_admin_dep),
+):
+    if not ObjectId.is_valid(review_id):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Invalid review ID",
+        )
+
+    try:
+        updated_review = await reviews.find_one_and_update(
+            {"_id": ObjectId(review_id)},
+            {
+                "$set": {
+                    "is_visible": data.is_visible,
+                    "updated_at": datetime.now(timezone.utc),
+                }
+            },
+            return_document=True,
+        )
+
+        if not updated_review:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Review not found",
+            )
+
+        return {
+            "success": True,
+            "message": "Review visibility updated",
+            "review": serialize_review(updated_review),
+        }
+
+    except HTTPException:
+        raise
+    except PyMongoError:
+        logger.exception("Failed to update review visibility")
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Unable to update review visibility",
         )
 
 

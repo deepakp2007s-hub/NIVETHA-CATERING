@@ -1,16 +1,16 @@
-
 import logging
+import re
 from datetime import datetime, timezone
 from enum import Enum
 from typing import Optional
 
 from bson import ObjectId
 from fastapi import APIRouter, Depends, HTTPException, Query, status
-from fastapi.security import OAuth2PasswordBearer
 from pydantic import BaseModel, ConfigDict, Field
 from pymongo.errors import DuplicateKeyError, PyMongoError
 
-from app.core.security import decode_access_token
+from app.core.cache import clear_cache, get_cache, set_cache
+from app.core.security import require_roles
 from app.db.mongo import customer_db
 
 
@@ -18,11 +18,8 @@ logger = logging.getLogger(__name__)
 
 router = APIRouter(tags=["Foods"])
 
-oauth2_scheme = OAuth2PasswordBearer(
-    tokenUrl="/api/v1/auth/customer/login"
-)
-
 foods = customer_db["foods"]
+owner_or_admin_dep = require_roles("owner", "admin")
 
 
 # ---------------------------------------------------------------------------
@@ -67,45 +64,6 @@ class FoodAvailabilityUpdate(BaseModel):
 
 
 # ---------------------------------------------------------------------------
-# AUTHENTICATION
-# ---------------------------------------------------------------------------
-
-async def get_token_payload(
-    token: str = Depends(oauth2_scheme),
-) -> dict:
-    try:
-        payload = decode_access_token(token)
-
-        if not payload:
-            raise HTTPException(
-                status_code=status.HTTP_401_UNAUTHORIZED,
-                detail="Invalid or expired token",
-            )
-
-        return payload
-
-    except HTTPException:
-        raise
-    except Exception:
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Invalid or expired token",
-        )
-
-
-async def require_owner_or_admin(
-    payload: dict = Depends(get_token_payload),
-) -> dict:
-    if payload.get("role") not in {"owner", "admin"}:
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="Owner or admin access required",
-        )
-
-    return payload
-
-
-# ---------------------------------------------------------------------------
 # SERIALIZER
 # ---------------------------------------------------------------------------
 
@@ -121,9 +79,9 @@ def serialize_food(food: dict) -> dict:
         "name": food.get("name", ""),
         "category": food.get("category", ""),
         "description": food.get("description"),
-        "is_available": food.get("is_available", True),
+        "is_available": bool(food.get("is_available", True)),
         "image_url": food.get("image_url"),
-        "is_vegetarian": food.get("is_vegetarian", True),
+        "is_vegetarian": bool(food.get("is_vegetarian", True)),
         "created_at": (
             created_at.isoformat()
             if isinstance(created_at, datetime)
@@ -139,14 +97,14 @@ def serialize_food(food: dict) -> dict:
 
 # ---------------------------------------------------------------------------
 # CREATE FOOD
-# POST /api/v1/foods/
+# POST /api/v1/foods & POST /api/v1/foods/
 # ---------------------------------------------------------------------------
 
 @router.post("", status_code=status.HTTP_201_CREATED)
 @router.post("/", status_code=status.HTTP_201_CREATED)
 async def add_food_item(
     data: FoodCreate,
-    user: dict = Depends(require_owner_or_admin),
+    user: dict = Depends(owner_or_admin_dep),
 ):
     try:
         food_name = data.name.strip()
@@ -159,7 +117,7 @@ async def add_food_item(
 
         existing_food = await foods.find_one({
             "name": {
-                "$regex": f"^{food_name}$",
+                "$regex": f"^{re.escape(food_name)}$",
                 "$options": "i",
             },
             "category": data.category.value,
@@ -178,13 +136,13 @@ async def add_food_item(
             "category": data.category.value,
             "description": (
                 data.description.strip()
-                if data.description
+                if data.description and data.description.strip()
                 else None
             ),
             "is_available": data.is_available,
             "image_url": (
                 data.image_url.strip()
-                if data.image_url
+                if data.image_url and data.image_url.strip()
                 else None
             ),
             "is_vegetarian": data.is_vegetarian,
@@ -193,6 +151,7 @@ async def add_food_item(
         }
 
         result = await foods.insert_one(food_document)
+        clear_cache("foods:")
 
         saved_food = await foods.find_one({
             "_id": result.inserted_id,
@@ -221,7 +180,7 @@ async def add_food_item(
 
 # ---------------------------------------------------------------------------
 # GET ALL FOODS
-# GET /api/v1/foods/
+# GET /api/v1/foods & GET /api/v1/foods/
 # ---------------------------------------------------------------------------
 
 @router.get("")
@@ -232,8 +191,17 @@ async def get_all_foods(
     vegetarian_only: bool = False,
     search: Optional[str] = Query(default=None, max_length=100),
 ):
+    cleaned_search = search.strip() if search and search.strip() else None
+    cache_key = (
+        f"foods:cat={category.value if category else 'all'}:"
+        f"avail={available_only}:veg={vegetarian_only}:q={cleaned_search or ''}"
+    )
+    cached_payload = get_cache(cache_key)
+    if cached_payload is not None:
+        return cached_payload
+
     try:
-        query = {}
+        query: dict = {}
 
         if category:
             query["category"] = category.value
@@ -244,9 +212,9 @@ async def get_all_foods(
         if vegetarian_only:
             query["is_vegetarian"] = True
 
-        if search and search.strip():
+        if cleaned_search:
             query["name"] = {
-                "$regex": search.strip(),
+                "$regex": re.escape(cleaned_search),
                 "$options": "i",
             }
 
@@ -257,11 +225,13 @@ async def get_all_foods(
             async for food in cursor
         ]
 
-        return {
+        payload = {
             "success": True,
             "count": len(food_list),
             "foods": food_list,
         }
+        set_cache(cache_key, payload, ttl_seconds=60)
+        return payload
 
     except PyMongoError:
         logger.exception("Failed to fetch foods")
@@ -338,7 +308,7 @@ async def get_food_by_id(food_id: str):
 async def edit_food_item(
     food_id: str,
     data: FoodUpdate,
-    user: dict = Depends(require_owner_or_admin),
+    user: dict = Depends(owner_or_admin_dep),
 ):
     if not ObjectId.is_valid(food_id):
         raise HTTPException(
@@ -358,13 +328,21 @@ async def edit_food_item(
         )
 
     if "name" in update_data and update_data["name"] is not None:
-        update_data["name"] = update_data["name"].strip()
+        trimmed_name = update_data["name"].strip()
+        if len(trimmed_name) < 2:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail="Food name must contain at least 2 characters",
+            )
+        update_data["name"] = trimmed_name
 
     if "description" in update_data and update_data["description"] is not None:
-        update_data["description"] = update_data["description"].strip()
+        trimmed_desc = update_data["description"].strip()
+        update_data["description"] = trimmed_desc if trimmed_desc else None
 
     if "image_url" in update_data and update_data["image_url"] is not None:
-        update_data["image_url"] = update_data["image_url"].strip()
+        trimmed_img = update_data["image_url"].strip()
+        update_data["image_url"] = trimmed_img if trimmed_img else None
 
     try:
         food_object_id = ObjectId(food_id)
@@ -389,7 +367,7 @@ async def edit_food_item(
             duplicate = await foods.find_one({
                 "_id": {"$ne": food_object_id},
                 "name": {
-                    "$regex": f"^{new_name}$",
+                    "$regex": f"^{re.escape(str(new_name))}$",
                     "$options": "i",
                 },
                 "category": new_category,
@@ -407,6 +385,7 @@ async def edit_food_item(
             {"_id": food_object_id},
             {"$set": update_data},
         )
+        clear_cache("foods:")
 
         updated_food = await foods.find_one({
             "_id": food_object_id,
@@ -437,7 +416,7 @@ async def edit_food_item(
 async def update_food_availability(
     food_id: str,
     data: FoodAvailabilityUpdate,
-    user: dict = Depends(require_owner_or_admin),
+    user: dict = Depends(owner_or_admin_dep),
 ):
     if not ObjectId.is_valid(food_id):
         raise HTTPException(
@@ -462,6 +441,8 @@ async def update_food_availability(
                 status_code=status.HTTP_404_NOT_FOUND,
                 detail="Food not found",
             )
+
+        clear_cache("foods:")
 
         return {
             "success": True,
@@ -491,7 +472,7 @@ async def update_food_availability(
 @router.delete("/{food_id}")
 async def delete_food_item(
     food_id: str,
-    user: dict = Depends(require_owner_or_admin),
+    user: dict = Depends(owner_or_admin_dep),
 ):
     if not ObjectId.is_valid(food_id):
         raise HTTPException(
@@ -523,6 +504,7 @@ async def delete_food_item(
                 }
             },
         )
+        clear_cache("foods:")
 
         return {
             "success": True,

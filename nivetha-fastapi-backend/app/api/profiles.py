@@ -1,15 +1,15 @@
-
 import logging
 import re
 from datetime import datetime, timezone
 from typing import Optional
 
 from bson import ObjectId
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Query, status
 from fastapi.security import OAuth2PasswordBearer
 from pydantic import BaseModel, ConfigDict, EmailStr, Field
-from pymongo.errors import PyMongoError
+from pymongo.errors import DuplicateKeyError, PyMongoError
 
+from app.core.config import settings
 from app.core.security import decode_access_token
 from app.db.mongo import customer_db
 
@@ -49,7 +49,7 @@ class ProfileUpdate(BaseModel):
     phone: Optional[str] = Field(
         default=None,
         min_length=10,
-        max_length=15,
+        max_length=20,
     )
     email: Optional[EmailStr] = None
 
@@ -85,14 +85,14 @@ async def get_current_user(
                 detail="Invalid user account",
             )
 
-        if role == "customer" and not ObjectId.is_valid(user_id):
+        if role == "customer" and not ObjectId.is_valid(str(user_id)):
             raise HTTPException(
                 status_code=status.HTTP_401_UNAUTHORIZED,
                 detail="Invalid customer ID",
             )
 
         return {
-            "user_id": user_id,
+            "user_id": str(user_id),
             "role": role,
         }
 
@@ -109,7 +109,7 @@ async def get_current_user(
 # SERIALIZER
 # ---------------------------------------------------------------------------
 
-def serialize_profile(profile: dict) -> dict:
+def serialize_profile(profile: dict, role: str = "customer") -> dict:
     if not profile:
         return {}
 
@@ -122,7 +122,7 @@ def serialize_profile(profile: dict) -> dict:
         "name": profile.get("name") or profile.get("full_name", ""),
         "email": profile.get("email", ""),
         "phone": profile.get("phone", ""),
-        "role": profile.get("role", "customer"),
+        "role": role,
         "created_at": (
             created_at.isoformat()
             if isinstance(created_at, datetime)
@@ -136,38 +136,54 @@ def serialize_profile(profile: dict) -> dict:
     }
 
 
+def _staff_profile_payload(role: str, override_name: Optional[str] = None) -> dict:
+    email = (
+        settings.OWNER_EMAIL.strip().lower()
+        if role == "owner"
+        else settings.ADMIN_EMAIL.strip().lower()
+    )
+    default_name = (
+        "Nivetha Catering Owner"
+        if role == "owner"
+        else "Nivetha Catering Admin"
+    )
+    display_name = (override_name or "").strip() or default_name
+    return {
+        "id": role,
+        "full_name": display_name,
+        "name": display_name,
+        "email": email,
+        "phone": "",
+        "role": role,
+        "created_at": None,
+        "updated_at": None,
+    }
+
+
 # ---------------------------------------------------------------------------
-# GET MY PROFILE
-# GET /api/v1/profile/me
+# GET MY PROFILE (COMMON FOR CUSTOMER, OWNER & ADMIN)
+# GET /api/v1/profile & GET /api/v1/profile/me
 # ---------------------------------------------------------------------------
 
+@router.get("")
+@router.get("/")
 @router.get("/me")
 async def get_my_profile(
     user: dict = Depends(get_current_user),
 ):
+    role = user["role"]
+
+    if role in {"owner", "admin"}:
+        return {
+            "success": True,
+            "profile": _staff_profile_payload(role),
+        }
+
     try:
-        if user["role"] == "customer":
-            collection = customers
-            query = {"_id": ObjectId(user["user_id"])}
-
-        elif user["role"] == "owner":
-            # Owner credentials are configured through environment settings.
-            from app.core.config import settings
-
-            query = {
-                "email": settings.OWNER_EMAIL.strip().lower(),
-            }
-            collection = customers
-
-        else:
-            from app.core.config import settings
-
-            query = {
-                "email": settings.ADMIN_EMAIL.strip().lower(),
-            }
-            collection = customers
-
-        profile = await collection.find_one(query)
+        profile = await customers.find_one({
+            "_id": ObjectId(user["user_id"]),
+            "is_deleted": {"$ne": True},
+        })
 
         if not profile:
             raise HTTPException(
@@ -175,12 +191,9 @@ async def get_my_profile(
                 detail="Profile not found",
             )
 
-        result = serialize_profile(profile)
-        result["role"] = user["role"]
-
         return {
             "success": True,
-            "profile": result,
+            "profile": serialize_profile(profile, role="customer"),
         }
 
     except HTTPException:
@@ -194,21 +207,18 @@ async def get_my_profile(
 
 
 # ---------------------------------------------------------------------------
-# UPDATE CUSTOMER PROFILE
-# PATCH /api/v1/profile/me
+# UPDATE PROFILE (COMMON FOR CUSTOMER, OWNER & ADMIN)
+# PATCH /api/v1/profile, PATCH /api/v1/profile/me, PUT /api/v1/profile/me
 # ---------------------------------------------------------------------------
 
+@router.patch("")
+@router.patch("/")
 @router.patch("/me")
+@router.put("/me")
 async def update_my_profile(
     data: ProfileUpdate,
     user: dict = Depends(get_current_user),
 ):
-    if user["role"] != "customer":
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="Only customers can update their profile here",
-        )
-
     update_data = data.model_dump(exclude_unset=True)
 
     if not update_data:
@@ -218,7 +228,7 @@ async def update_my_profile(
         )
 
     if "name" in update_data and "full_name" in update_data:
-        if update_data["name"].strip() != update_data["full_name"].strip():
+        if (update_data["name"] or "").strip() != (update_data["full_name"] or "").strip():
             raise HTTPException(
                 status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
                 detail="name and full_name must match when both are provided",
@@ -238,8 +248,15 @@ async def update_my_profile(
         update_data["name"] = name
         update_data["full_name"] = name
 
+    if user["role"] in {"owner", "admin"}:
+        return {
+            "success": True,
+            "message": "Profile updated successfully",
+            "profile": _staff_profile_payload(user["role"], override_name=name),
+        }
+
     if "phone" in update_data:
-        phone = update_data["phone"].strip()
+        phone = re.sub(r"[\s()+-]", "", update_data["phone"] or "")
 
         if not re.fullmatch(r"[0-9]{10,15}", phone):
             raise HTTPException(
@@ -257,6 +274,7 @@ async def update_my_profile(
 
         existing = await customers.find_one({
             "_id": customer_object_id,
+            "is_deleted": {"$ne": True},
         })
 
         if not existing:
@@ -269,6 +287,7 @@ async def update_my_profile(
             duplicate_email = await customers.find_one({
                 "email": update_data["email"],
                 "_id": {"$ne": customer_object_id},
+                "is_deleted": {"$ne": True},
             })
 
             if duplicate_email:
@@ -281,6 +300,7 @@ async def update_my_profile(
             duplicate_phone = await customers.find_one({
                 "phone": update_data["phone"],
                 "_id": {"$ne": customer_object_id},
+                "is_deleted": {"$ne": True},
             })
 
             if duplicate_phone:
@@ -292,20 +312,29 @@ async def update_my_profile(
         update_data["updated_at"] = datetime.now(timezone.utc)
 
         await customers.update_one(
-            {"_id": customer_object_id},
+            {
+                "_id": customer_object_id,
+                "is_deleted": {"$ne": True},
+            },
             {"$set": update_data},
         )
 
         updated_profile = await customers.find_one({
             "_id": customer_object_id,
+            "is_deleted": {"$ne": True},
         })
 
         return {
             "success": True,
             "message": "Profile updated successfully",
-            "profile": serialize_profile(updated_profile),
+            "profile": serialize_profile(updated_profile, role="customer"),
         }
 
+    except DuplicateKeyError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Email or phone number already registered",
+        ) from exc
     except HTTPException:
         raise
     except PyMongoError:
@@ -317,28 +346,34 @@ async def update_my_profile(
 
 
 # ---------------------------------------------------------------------------
-# CUSTOMER BOOKING HISTORY
-# GET /api/v1/profile/my-bookings
+# BOOKING HISTORY (COMMON FOR CUSTOMER & OWNER/ADMIN)
+# GET /api/v1/profile/my-bookings & GET /api/v1/profile/bookings
 # ---------------------------------------------------------------------------
 
 @router.get("/my-bookings")
-async def get_my_booking_history(
+@router.get("/bookings")
+async def get_booking_history(
+    page: int = Query(default=1, ge=1),
+    limit: int = Query(default=20, ge=1, le=100),
     user: dict = Depends(get_current_user),
 ):
-    if user["role"] != "customer":
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="Customer access required",
-        )
-
     try:
-        customer_object_id = ObjectId(user["user_id"])
+        role = user["role"]
+        if role == "customer":
+            query: dict = {"customer_id": ObjectId(user["user_id"])}
+        else:
+            query = {
+                "hidden_for_owner": {"$ne": True},
+                "status": {"$ne": "deleted"},
+            }
+
+        total = await bookings.count_documents(query)
 
         cursor = (
-            bookings.find({
-                "customer_id": customer_object_id,
-            })
+            bookings.find(query)
             .sort("created_at", -1)
+            .skip((page - 1) * limit)
+            .limit(limit)
         )
 
         booking_list = []
@@ -346,9 +381,17 @@ async def get_my_booking_history(
         async for booking in cursor:
             created_at = booking.get("created_at")
             updated_at = booking.get("updated_at")
+            raw_status = booking.get("status")
+            normalized_status = "cancelled" if raw_status == "deleted" else raw_status
 
             booking_list.append({
                 "id": str(booking["_id"]),
+                "customer_id": (
+                    str(booking["customer_id"])
+                    if isinstance(booking.get("customer_id"), ObjectId)
+                    else booking.get("customer_id")
+                ),
+                "customer_name": booking.get("customer_name", ""),
                 "function_type": booking.get("function_type"),
                 "event_date": booking.get("event_date"),
                 "event_time": booking.get("event_time"),
@@ -357,7 +400,7 @@ async def get_my_booking_history(
                 "meal_type": booking.get("meal_type"),
                 "food_preference": booking.get("food_preference"),
                 "selected_foods": booking.get("selected_foods", []),
-                "status": booking.get("status"),
+                "status": normalized_status,
                 "owner_note": booking.get("owner_note"),
                 "created_at": (
                     created_at.isoformat()
@@ -374,13 +417,17 @@ async def get_my_booking_history(
         return {
             "success": True,
             "count": len(booking_list),
+            "total": total,
+            "page": page,
+            "limit": limit,
+            "total_pages": (total + limit - 1) // limit if total else 0,
             "bookings": booking_list,
         }
 
     except HTTPException:
         raise
     except PyMongoError:
-        logger.exception("Failed to fetch customer booking history")
+        logger.exception("Failed to fetch booking history")
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail="Unable to fetch booking history",
