@@ -9,7 +9,7 @@ importScripts(
 );
 
 firebase.initializeApp({
-  apiKey: "",
+  apiKey: "AIzaSyDiauPNHTdfPo23sOcwHyolvX3aKvH41AA",
   authDomain: "nivetha-catering.firebaseapp.com",
   projectId: "nivetha-catering",
   storageBucket: "nivetha-catering.firebasestorage.app",
@@ -25,17 +25,12 @@ messaging.onBackgroundMessage((payload) => {
   const notification = payload?.notification || {};
 
   const title =
-    notification.title ||
-    data.title ||
-    "Nivetha Catering";
+    notification.title || data.title || "Nivetha Catering";
 
   const body =
-    notification.body ||
-    data.body ||
-    "New catering booking update";
+    notification.body || data.body || "New catering booking update";
 
-  const bookingId =
-    data.booking_id || data.bookingId || "";
+  const bookingId = data.booking_id || data.bookingId || "";
 
   const targetPath =
     data.url ||
@@ -47,9 +42,7 @@ messaging.onBackgroundMessage((payload) => {
 
   return self.registration.showNotification(title, {
     body,
-    tag: bookingId
-      ? `booking-${bookingId}`
-      : "nivetha-owner-alert",
+    tag: bookingId ? `booking-${bookingId}` : "nivetha-owner-alert",
     renotify: true,
     data: {
       ...data,
@@ -77,10 +70,7 @@ self.addEventListener("notificationclick", (event) => {
 
   event.waitUntil(
     self.clients
-      .matchAll({
-        type: "window",
-        includeUncontrolled: true,
-      })
+      .matchAll({ type: "window", includeUncontrolled: true })
       .then(async (clientList) => {
         for (const client of clientList) {
           if (client.url.startsWith(self.location.origin)) {
@@ -89,7 +79,6 @@ self.addEventListener("notificationclick", (event) => {
             if (client.url !== targetUrl && client.navigate) {
               await client.navigate(targetUrl);
             }
-
             return;
           }
         }
