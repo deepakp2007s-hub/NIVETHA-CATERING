@@ -14,8 +14,7 @@ import "./App.css";
 
 // Firebase Console -> Project settings -> Cloud Messaging -> Web Push certificates-ல எடுத்த VAPID key-ஐ இங்கே போடு
 const VAPID_KEY =
-  "BJ0uqZsNTaBIHFaVWLwRj4HHSuXk8TZu4YF3ePli0hoyTLZRsuEXMxcJxKuEXJTaDKJ2uulLXm-2qYzoEP0mzOg";
-
+ "BNq-QUr7FxGY4dV6B-45bWGBcFPziKEW1eTxKj-peF0bfwm5QpgDxDHh-t0YybIpy7041e5ZP5Jz1B6s0__1JvE";
 export default function App() {
   const { isAuthenticated, loading } = useAuth();
   const navigate = useNavigate();

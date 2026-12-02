@@ -1,11 +1,18 @@
 
 # Dependencies
 node_modules/
+.venv/
+venv/
 
 # Environment variables and secrets
 .env
 .env.*
 !.env.example
+
+# Firebase Admin private credentials
+nivetha-fastapi-backend/nivetha-catering-85df2701cf28.json
+**/firebase-adminsdk*.json
+**/*service-account*.json
 
 # Build output
 dist/
@@ -28,6 +35,10 @@ desktop.ini
 
 # Test output
 .nyc_output/
+
+# Sensitive scripts
 nivetha-backend/scripts/resetOwnerPassword.js
+
+# Android build files
 *.apk
 *.aab

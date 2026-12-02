@@ -4,6 +4,7 @@ import os
 from pathlib import Path
 from threading import Lock
 from typing import Any, Callable, Iterable, Optional
+from urllib.parse import urljoin, urlsplit
 
 import firebase_admin
 from firebase_admin import credentials, exceptions, messaging
@@ -91,14 +92,47 @@ def _init_firebase() -> bool:
             return False
 
 
+def _owner_app_booking_url(data: dict[str, str]) -> Optional[str]:
+    """Build an absolute HTTPS URL for web-push clicks, if configured."""
+    base_url = (
+        os.getenv("OWNER_URL")
+        or os.getenv("FRONTEND_URL")
+        or ""
+    ).strip()
+    if not base_url:
+        return None
+
+    parsed = urlsplit(base_url)
+    if parsed.scheme.lower() != "https" or not parsed.netloc:
+        logger.warning(
+            "OWNER_URL/FRONTEND_URL must be an absolute HTTPS URL; "
+            "sending web push without an FCM click link."
+        )
+        return None
+
+    booking_id = data.get("booking_id") or data.get("bookingId") or ""
+    path = (
+        f"/bookings/{booking_id}"
+        if booking_id
+        else "/bookings"
+    )
+    target_url = urljoin(base_url.rstrip("/") + "/", path.lstrip("/"))
+
+    target_parsed = urlsplit(target_url)
+    if target_parsed.scheme.lower() != "https" or not target_parsed.netloc:
+        return None
+
+    return target_url
+
+
 def is_invalid_fcm_token_error(exc: Exception) -> bool:
-    """Return True when FCM indicates the registration token is stale or invalid."""
+    """Return True only for errors that clearly indicate an unusable token."""
     if isinstance(exc, messaging.UnregisteredError):
         return True
 
     if isinstance(exc, exceptions.FirebaseError):
         code = (getattr(exc, "code", "") or "").upper()
-        if code in {"UNREGISTERED", "INVALID_ARGUMENT"}:
+        if code in {"UNREGISTERED", "NOT_FOUND"}:
             return True
 
     message = str(exc).lower()
@@ -106,8 +140,8 @@ def is_invalid_fcm_token_error(exc: Exception) -> bool:
         marker in message
         for marker in (
             "requested entity was not found",
-            "not a valid fcm registration token",
             "registration token is not registered",
+            "registration-token-not-registered",
         )
     )
 
@@ -133,8 +167,7 @@ def send_fcm_notification(
 ) -> Optional[str]:
     """Send one Firebase Cloud Messaging notification.
 
-    Returns the Firebase message ID on success, or None when no token,
-    credentials, initialized app, or successful delivery is available.
+    Returns the Firebase message ID on success, or None when sending fails.
     """
     if not isinstance(token, str) or not token.strip():
         return None
@@ -151,10 +184,20 @@ def send_fcm_notification(
             if value is not None
         }
 
-        booking_id = string_data.get("booking_id", "")
-        target_link = (
-            f"/bookings/{booking_id}" if booking_id else "/bookings"
-        )
+        webpush_options: dict[str, Any] = {
+            "headers": {"Urgency": "high"},
+            "notification": messaging.WebpushNotification(
+                title=title,
+                body=body,
+                renotify=True,
+            ),
+        }
+
+        target_url = _owner_app_booking_url(string_data)
+        if target_url:
+            webpush_options["fcm_options"] = messaging.WebpushFCMOptions(
+                link=target_url
+            )
 
         message = messaging.Message(
             notification=messaging.Notification(
@@ -169,19 +212,10 @@ def send_fcm_notification(
                     channel_id=DEFAULT_ANDROID_CHANNEL_ID,
                 ),
             ),
-            webpush=messaging.WebpushConfig(
-                headers={"Urgency": "high"},
-                notification=messaging.WebpushNotification(
-                    title=title,
-                    body=body,
-                    renotify=True,
-                ),
-                fcm_options=messaging.WebpushFCMOptions(
-                    link=target_link,
-                ),
-            ),
+            webpush=messaging.WebpushConfig(**webpush_options),
             token=clean_token,
         )
+
         message_id = messaging.send(message, app=firebase_admin.get_app())
         logger.info("FCM notification sent successfully.")
         return message_id
@@ -189,7 +223,7 @@ def send_fcm_notification(
     except Exception as exc:
         if is_invalid_fcm_token_error(exc):
             logger.warning(
-                "Invalid or unregistered FCM token detected; cleaning up stale token."
+                "Unregistered FCM token detected; cleaning up stale token."
             )
             _invoke_invalid_token_callback(on_invalid_token, clean_token)
         else:

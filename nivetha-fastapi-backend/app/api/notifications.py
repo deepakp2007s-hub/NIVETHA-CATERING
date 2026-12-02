@@ -5,7 +5,8 @@ from typing import Literal, Optional
 from bson import ObjectId
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from fastapi.security import OAuth2PasswordBearer
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pymongo import ReturnDocument
 from pymongo.errors import PyMongoError
 
 from app.core.security import decode_access_token
@@ -28,9 +29,15 @@ customers_collection = customer_db["customers"]
 owner_tokens_collection = owner_db["fcm_tokens"]
 
 
+# ---------------------------------------------------------------------------
+# SCHEMAS
+# ---------------------------------------------------------------------------
+
 class RegisterTokenRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     fcm_token: str = Field(min_length=1, max_length=4096)
-    platform: Literal["android", "web", "ios"] = Field(default="web")
+    platform: Literal["android", "web", "ios"] = "web"
 
     @field_validator("fcm_token")
     @classmethod
@@ -66,26 +73,29 @@ async def get_current_user(
                 detail="Invalid user role",
             )
 
-        if not user_id:
+        if user_id is None or not str(user_id).strip():
             raise HTTPException(
                 status_code=status.HTTP_401_UNAUTHORIZED,
                 detail="Invalid user account",
             )
 
-        if role == "customer" and not ObjectId.is_valid(str(user_id)):
+        user_id = str(user_id).strip()
+
+        if role == "customer" and not ObjectId.is_valid(user_id):
             raise HTTPException(
                 status_code=status.HTTP_401_UNAUTHORIZED,
                 detail="Invalid customer ID",
             )
 
         return {
-            "user_id": str(user_id),
+            "user_id": user_id,
             "role": role,
         }
 
     except HTTPException:
         raise
     except Exception:
+        logger.exception("Notification authentication failed")
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Authentication failed",
@@ -93,8 +103,9 @@ async def get_current_user(
 
 
 # ---------------------------------------------------------------------------
-# REGISTER DEVICE FCM TOKEN (COMMON FOR CUSTOMER APP & ANNA WEB)
-# POST /api/v1/notifications/register-token & /fcm-token
+# REGISTER DEVICE FCM TOKEN
+# POST /api/v1/notifications/register-token
+# POST /api/v1/notifications/fcm-token
 # ---------------------------------------------------------------------------
 
 @router.post("/register-token")
@@ -105,21 +116,16 @@ async def register_fcm_token(
 ):
     now = datetime.now(timezone.utc)
     role = user["role"]
-    user_id = str(user["user_id"])
+    user_id = user["user_id"]
+    fcm_token = payload.fcm_token
 
     try:
         if role == "customer":
-            if not ObjectId.is_valid(user_id):
-                raise HTTPException(
-                    status_code=status.HTTP_401_UNAUTHORIZED,
-                    detail="Invalid customer account",
-                )
-
             result = await customers_collection.update_one(
                 {"_id": ObjectId(user_id)},
                 {
                     "$set": {
-                        "fcm_token": payload.fcm_token,
+                        "fcm_token": fcm_token,
                         "fcm_platform": payload.platform,
                         "fcm_updated_at": now,
                     }
@@ -133,14 +139,15 @@ async def register_fcm_token(
                 )
 
         else:
-            # Store by unique fcm_token so multiple owner devices/browsers work
+            # One record per token supports multiple owner/admin devices.
+            # Re-registering the same token updates its owner and platform.
             await owner_tokens_collection.update_one(
-                {"fcm_token": payload.fcm_token},
+                {"fcm_token": fcm_token},
                 {
                     "$set": {
                         "user_id": user_id,
                         "role": role,
-                        "fcm_token": payload.fcm_token,
+                        "fcm_token": fcm_token,
                         "platform": payload.platform,
                         "updated_at": now,
                     }
@@ -152,12 +159,16 @@ async def register_fcm_token(
             "success": True,
             "message": "FCM token registered successfully",
             "role": role,
+            "platform": payload.platform,
         }
 
     except HTTPException:
         raise
     except PyMongoError:
-        logger.exception("Failed to register FCM token for role %s", role)
+        logger.exception(
+            "Failed to register FCM token for role %s",
+            role,
+        )
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail="Unable to register notification token",
@@ -165,7 +176,7 @@ async def register_fcm_token(
 
 
 # ---------------------------------------------------------------------------
-# NOTIFICATION OWNERSHIP
+# NOTIFICATION OWNERSHIP / QUERY
 # ---------------------------------------------------------------------------
 
 def get_notification_filter(
@@ -173,21 +184,26 @@ def get_notification_filter(
     notification_id: Optional[str] = None,
 ) -> dict:
     role = user["role"]
-
     query: dict = {}
 
-    if notification_id:
+    if notification_id is not None:
         if not ObjectId.is_valid(notification_id):
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail="Invalid notification ID",
             )
-
         query["_id"] = ObjectId(notification_id)
 
     if role == "customer":
         query["recipient_role"] = "customer"
-        query["customer_id"] = user["user_id"]
+
+        # New notifications store customer_id as a string. Include ObjectId
+        # for compatibility with older notification documents.
+        customer_id_values = [user["user_id"]]
+        if ObjectId.is_valid(user["user_id"]):
+            customer_id_values.append(ObjectId(user["user_id"]))
+
+        query["customer_id"] = {"$in": customer_id_values}
 
     elif role in {"owner", "admin"}:
         query["recipient_role"] = {"$in": ["owner", "admin"]}
@@ -201,29 +217,39 @@ def get_notification_filter(
 
 def serialize_notification(notification: dict) -> dict:
     created_at = notification.get("created_at")
+    customer_id = notification.get("customer_id")
+
+    if isinstance(customer_id, ObjectId):
+        customer_id = str(customer_id)
+
+    if isinstance(created_at, datetime):
+        created_at = created_at.isoformat()
 
     return {
-        "id": str(notification["_id"]),
+        "id": str(notification.get("_id", "")),
         "recipient_role": notification.get("recipient_role"),
-        "customer_id": (
-            str(notification["customer_id"])
-            if isinstance(notification.get("customer_id"), ObjectId)
-            else notification.get("customer_id")
+        "customer_id": customer_id,
+        "booking_id": (
+            str(notification["booking_id"])
+            if isinstance(notification.get("booking_id"), ObjectId)
+            else notification.get("booking_id")
         ),
-        "booking_id": notification.get("booking_id"),
         "title": notification.get("title", ""),
         "message": notification.get("message", ""),
         "is_read": bool(notification.get("is_read", False)),
-        "created_at": (
-            created_at.isoformat()
-            if isinstance(created_at, datetime)
-            else created_at
+        "created_at": created_at,
+        "read_at": (
+            notification["read_at"].isoformat()
+            if isinstance(notification.get("read_at"), datetime)
+            else notification.get("read_at")
         ),
     }
 
 
 # ---------------------------------------------------------------------------
-# GET MY NOTIFICATIONS (COMMON /notifications, /notifications/, /my-notifications)
+# GET MY NOTIFICATIONS
+# GET /api/v1/notifications
+# GET /api/v1/notifications/my-notifications
 # ---------------------------------------------------------------------------
 
 @router.get("")
@@ -243,7 +269,6 @@ async def get_my_notifications(
             query["is_read"] = False
 
         total = await notifications.count_documents(query)
-
         cursor = (
             notifications.find(query)
             .sort("created_at", -1)
@@ -302,7 +327,7 @@ async def get_unread_count(
 
 
 # ---------------------------------------------------------------------------
-# MARK ALL NOTIFICATIONS AS READ (MUST COME BEFORE /{notification_id}/read)
+# MARK ALL NOTIFICATIONS AS READ
 # PATCH /api/v1/notifications/read-all
 # ---------------------------------------------------------------------------
 
@@ -339,7 +364,7 @@ async def mark_all_notifications_as_read(
 
 
 # ---------------------------------------------------------------------------
-# MARK SINGLE NOTIFICATION AS READ
+# MARK ONE NOTIFICATION AS READ
 # PATCH /api/v1/notifications/{notification_id}/read
 # ---------------------------------------------------------------------------
 
@@ -359,7 +384,7 @@ async def mark_notification_as_read(
                     "read_at": datetime.now(timezone.utc),
                 }
             },
-            return_document=True,
+            return_document=ReturnDocument.AFTER,
         )
 
         if not updated:
@@ -385,7 +410,7 @@ async def mark_notification_as_read(
 
 
 # ---------------------------------------------------------------------------
-# DELETE SINGLE NOTIFICATION
+# DELETE ONE NOTIFICATION
 # DELETE /api/v1/notifications/{notification_id}
 # ---------------------------------------------------------------------------
 
@@ -396,7 +421,6 @@ async def delete_notification(
 ):
     try:
         query = get_notification_filter(user, notification_id)
-
         result = await notifications.delete_one(query)
 
         if result.deleted_count == 0:

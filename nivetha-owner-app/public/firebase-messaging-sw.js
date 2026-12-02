@@ -1,9 +1,15 @@
+
 /* eslint-disable no-undef */
-importScripts("https://www.gstatic.com/firebasejs/10.14.1/firebase-app-compat.js");
-importScripts("https://www.gstatic.com/firebasejs/10.14.1/firebase-messaging-compat.js");
+
+importScripts(
+  "https://www.gstatic.com/firebasejs/10.14.1/firebase-app-compat.js"
+);
+importScripts(
+  "https://www.gstatic.com/firebasejs/10.14.1/firebase-messaging-compat.js"
+);
 
 firebase.initializeApp({
-  apiKey: "AIzaSyDiauPNHTdfPo23sOcwHyolvX3aKvH41AA",
+  apiKey: "",
   authDomain: "nivetha-catering.firebaseapp.com",
   projectId: "nivetha-catering",
   storageBucket: "nivetha-catering.firebasestorage.app",
@@ -18,57 +24,79 @@ messaging.onBackgroundMessage((payload) => {
   const data = payload?.data || {};
   const notification = payload?.notification || {};
 
-  const title = notification.title || data.title || "Nivetha Catering";
-  const body =
-    notification.body || data.body || "New catering booking update";
-  const bookingId = data.booking_id || data.bookingId || "";
+  const title =
+    notification.title ||
+    data.title ||
+    "Nivetha Catering";
 
-  const options = {
+  const body =
+    notification.body ||
+    data.body ||
+    "New catering booking update";
+
+  const bookingId =
+    data.booking_id || data.bookingId || "";
+
+  const targetPath =
+    data.url ||
+    (bookingId
+      ? `/bookings/${encodeURIComponent(bookingId)}`
+      : data.screen === "notifications"
+      ? "/notifications"
+      : "/bookings");
+
+  return self.registration.showNotification(title, {
     body,
-    icon: "/vite.svg",
-    badge: "/vite.svg",
-    tag: bookingId ? `booking-${bookingId}` : "nivetha-owner-alert",
+    tag: bookingId
+      ? `booking-${bookingId}`
+      : "nivetha-owner-alert",
     renotify: true,
     data: {
       ...data,
       booking_id: bookingId,
+      target_path: targetPath,
     },
-  };
-
-  return self.registration.showNotification(title, options);
+  });
 });
 
 self.addEventListener("notificationclick", (event) => {
   event.notification.close();
 
   const data = event.notification?.data || {};
-  const bookingId = data.booking_id || data.bookingId || "";
-  const relativePath = bookingId
-    ? `/bookings/${encodeURIComponent(bookingId)}`
-    : "/bookings";
-  const targetUrl = new URL(relativePath, self.location.origin).href;
+
+  const targetPath =
+    data.target_path ||
+    (data.booking_id
+      ? `/bookings/${encodeURIComponent(data.booking_id)}`
+      : "/bookings");
+
+  const targetUrl = new URL(
+    targetPath.startsWith("/") ? targetPath : "/bookings",
+    self.location.origin
+  ).href;
 
   event.waitUntil(
     self.clients
-      .matchAll({ type: "window", includeUncontrolled: true })
+      .matchAll({
+        type: "window",
+        includeUncontrolled: true,
+      })
       .then(async (clientList) => {
         for (const client of clientList) {
-          if ("focus" in client) {
+          if (client.url.startsWith(self.location.origin)) {
             await client.focus();
-            if ("navigate" in client && client.url !== targetUrl) {
-              try {
-                await client.navigate(targetUrl);
-              } catch (_) {
-                // Ignore navigation errors on already focused client
-              }
+
+            if (client.url !== targetUrl && client.navigate) {
+              await client.navigate(targetUrl);
             }
-            return client;
+
+            return;
           }
         }
+
         if (self.clients.openWindow) {
           return self.clients.openWindow(targetUrl);
         }
-        return undefined;
       })
   );
 });
