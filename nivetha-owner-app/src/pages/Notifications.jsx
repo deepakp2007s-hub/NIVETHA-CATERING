@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Bell,
   CalendarCheck,
@@ -18,10 +18,13 @@ import {
 import "./Notifications.css";
 
 const STORAGE_KEY = "nivetha-owner-notifications";
+const DEFAULT_API_BASE_URL =
+  "https://nivetha-fastapi-backend-dm9u.onrender.com";
+
 const API_BASE_URL = (
   import.meta.env.VITE_API_BASE_URL ||
   import.meta.env.VITE_API_URL ||
-  "https://nivetha-fastapi-backend.onrender.com"
+  DEFAULT_API_BASE_URL
 ).replace(/\/+$/, "");
 
 const FILTERS = [
@@ -38,6 +41,7 @@ const ICON_MAP = {
 
 const getStoredToken = () => {
   const directKeys = [
+    "ownerToken",
     "token",
     "access_token",
     "owner_token",
@@ -127,6 +131,16 @@ export default function Notifications() {
   const [confirmClear, setConfirmClear] = useState(false);
   const [loading, setLoading] = useState(false);
 
+  const isMountedRef = useRef(true);
+  const latestRequestIdRef = useRef(0);
+
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+    };
+  }, []);
+
   const authFetch = useCallback(async (path, options = {}) => {
     const token = getStoredToken();
     const headers = {
@@ -135,7 +149,11 @@ export default function Notifications() {
       ...(options.headers || {}),
     };
 
-    const response = await fetch(`${API_BASE_URL}/api/v1${path}`, {
+    const basePath = API_BASE_URL.endsWith("/api/v1")
+      ? API_BASE_URL
+      : `${API_BASE_URL}/api/v1`;
+
+    const response = await fetch(`${basePath}${path}`, {
       ...options,
       headers,
     });
@@ -152,20 +170,30 @@ export default function Notifications() {
       const token = getStoredToken();
       if (!token) return;
 
-      if (!silent) setLoading(true);
+      const requestId = ++latestRequestIdRef.current;
+
+      if (!silent && isMountedRef.current) setLoading(true);
       try {
         const data = await authFetch("/notifications?limit=100");
+        if (!isMountedRef.current || requestId !== latestRequestIdRef.current) {
+          return;
+        }
         const list = Array.isArray(data?.notifications)
           ? data.notifications.map(normalizeApiNotification)
           : [];
         setNotifications(list);
       } catch (error) {
+        if (!isMountedRef.current || requestId !== latestRequestIdRef.current) {
+          return;
+        }
         console.error("Failed to fetch owner notifications:", error);
         if (!silent) {
           setNotice("Unable to sync latest notifications from server.");
         }
       } finally {
-        if (!silent) setLoading(false);
+        if (!silent && isMountedRef.current && requestId === latestRequestIdRef.current) {
+          setLoading(false);
+        }
       }
     },
     [authFetch]
@@ -192,7 +220,7 @@ export default function Notifications() {
     if (!notice) return undefined;
 
     const timeout = window.setTimeout(() => {
-      setNotice("");
+      if (isMountedRef.current) setNotice("");
     }, 3000);
 
     return () => window.clearTimeout(timeout);
@@ -236,6 +264,7 @@ export default function Notifications() {
   };
 
   const markAsRead = async (id) => {
+    latestRequestIdRef.current += 1;
     updateNotification(id, { read: true });
     setNotice("Notification marked as read.");
 
@@ -249,6 +278,7 @@ export default function Notifications() {
   const markAllAsRead = async () => {
     if (unreadCount === 0) return;
 
+    latestRequestIdRef.current += 1;
     setNotifications((current) =>
       current.map((item) => ({ ...item, read: true }))
     );
@@ -262,6 +292,7 @@ export default function Notifications() {
   };
 
   const deleteNotification = async (id) => {
+    latestRequestIdRef.current += 1;
     setNotifications((current) =>
       current.filter((item) => String(item.id) !== String(id))
     );
@@ -275,6 +306,7 @@ export default function Notifications() {
   };
 
   const clearAll = async () => {
+    latestRequestIdRef.current += 1;
     const ids = notifications.map((item) => item.id);
     setNotifications([]);
     setConfirmClear(false);

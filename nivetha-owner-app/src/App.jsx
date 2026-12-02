@@ -7,13 +7,14 @@ import Loader from "./components/common/Loader";
 import Sidebar from "./components/layout/Sidebar";
 import Header from "./components/layout/Header";
 import {
-  requestOwnerNotificationToken,
+  registerOwnerFcmTokenWithBackend,
   listenForegroundNotifications,
 } from "./firebase/notifications";
 import "./App.css";
 
 // Firebase Console -> Project settings -> Cloud Messaging -> Web Push certificates-ல எடுத்த VAPID key-ஐ இங்கே போடு
-const VAPID_KEY = "BJ0uqZsNTaBIHFaVWLwRj4HHSuXk8TZu4YF3ePli0hoyTLZRsuEXMxcJxKuEXJTaDKJ2uulLXm-2qYzoEP0mzOg";
+const VAPID_KEY =
+  "BJ0uqZsNTaBIHFaVWLwRj4HHSuXk8TZu4YF3ePli0hoyTLZRsuEXMxcJxKuEXJTaDKJ2uulLXm-2qYzoEP0mzOg";
 
 export default function App() {
   const { isAuthenticated, loading } = useAuth();
@@ -26,15 +27,23 @@ export default function App() {
   useEffect(() => {
     if (!isAuthenticated) return;
 
-    requestOwnerNotificationToken(VAPID_KEY);
+    registerOwnerFcmTokenWithBackend(undefined, { vapidKey: VAPID_KEY });
 
     const unsubscribe = listenForegroundNotifications((payload) => {
-      const title = payload?.notification?.title || "Nivetha Catering";
-      const body = payload?.notification?.body || "புதிய அப்டேட் வந்துள்ளது";
+      const title =
+        payload?.notification?.title ||
+        payload?.data?.title ||
+        "Nivetha Catering";
+      const body =
+        payload?.notification?.body ||
+        payload?.data?.body ||
+        "புதிய அப்டேட் வந்துள்ளது";
+      const bookingId =
+        payload?.data?.booking_id || payload?.data?.bookingId || null;
       const targetPath =
         payload?.data?.url ||
-        (payload?.data?.bookingId
-          ? `/bookings/${payload.data.bookingId}`
+        (bookingId
+          ? `/bookings/${encodeURIComponent(bookingId)}`
           : payload?.data?.screen === "bookings"
           ? "/bookings"
           : "/notifications");

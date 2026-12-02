@@ -3,7 +3,7 @@ import logging
 import os
 from pathlib import Path
 from threading import Lock
-from typing import Any, Iterable, Optional
+from typing import Any, Callable, Iterable, Optional
 
 import firebase_admin
 from firebase_admin import credentials, exceptions, messaging
@@ -51,8 +51,13 @@ def _build_credential() -> Optional[credentials.Certificate]:
     """Build Firebase certificate from env JSON string first, then file path."""
     raw_json = (os.getenv("FIREBASE_CREDENTIALS_JSON") or "").strip()
     if raw_json:
-        parsed_dict: dict[str, Any] = json.loads(raw_json)
-        return credentials.Certificate(parsed_dict)
+        try:
+            parsed_dict: dict[str, Any] = json.loads(raw_json)
+            if isinstance(parsed_dict, dict) and parsed_dict:
+                return credentials.Certificate(parsed_dict)
+            logger.warning("FIREBASE_CREDENTIALS_JSON is not a valid JSON object.")
+        except json.JSONDecodeError:
+            logger.exception("Failed to parse FIREBASE_CREDENTIALS_JSON.")
 
     credential_path = _resolve_credentials_path()
     if credential_path:
@@ -107,11 +112,24 @@ def is_invalid_fcm_token_error(exc: Exception) -> bool:
     )
 
 
+def _invoke_invalid_token_callback(
+    on_invalid_token: Optional[Callable[[str], None]],
+    token: str,
+) -> None:
+    if not on_invalid_token:
+        return
+    try:
+        on_invalid_token(token)
+    except Exception:
+        logger.exception("Failed to clean up invalid FCM token.")
+
+
 def send_fcm_notification(
     token: Optional[str],
     title: str,
     body: str,
     data: Optional[dict[str, str]] = None,
+    on_invalid_token: Optional[Callable[[str], None]] = None,
 ) -> Optional[str]:
     """Send one Firebase Cloud Messaging notification.
 
@@ -133,6 +151,11 @@ def send_fcm_notification(
             if value is not None
         }
 
+        booking_id = string_data.get("booking_id", "")
+        target_link = (
+            f"/bookings/{booking_id}" if booking_id else "/bookings"
+        )
+
         message = messaging.Message(
             notification=messaging.Notification(
                 title=title,
@@ -146,6 +169,17 @@ def send_fcm_notification(
                     channel_id=DEFAULT_ANDROID_CHANNEL_ID,
                 ),
             ),
+            webpush=messaging.WebpushConfig(
+                headers={"Urgency": "high"},
+                notification=messaging.WebpushNotification(
+                    title=title,
+                    body=body,
+                    renotify=True,
+                ),
+                fcm_options=messaging.WebpushFCMOptions(
+                    link=target_link,
+                ),
+            ),
             token=clean_token,
         )
         message_id = messaging.send(message, app=firebase_admin.get_app())
@@ -155,8 +189,9 @@ def send_fcm_notification(
     except Exception as exc:
         if is_invalid_fcm_token_error(exc):
             logger.warning(
-                "Invalid or unregistered FCM token detected; clean up stale token."
+                "Invalid or unregistered FCM token detected; cleaning up stale token."
             )
+            _invoke_invalid_token_callback(on_invalid_token, clean_token)
         else:
             logger.exception("Failed to send FCM push notification.")
         return None
@@ -167,6 +202,7 @@ def send_fcm_to_tokens(
     title: str,
     body: str,
     data: Optional[dict[str, str]] = None,
+    on_invalid_token: Optional[Callable[[str], None]] = None,
 ) -> int:
     """Send a push notification to unique non-empty tokens and return sent count."""
     sent_count = 0
@@ -180,7 +216,13 @@ def send_fcm_to_tokens(
             continue
         seen_tokens.add(token)
 
-        if send_fcm_notification(token=token, title=title, body=body, data=data):
+        if send_fcm_notification(
+            token=token,
+            title=title,
+            body=body,
+            data=data,
+            on_invalid_token=on_invalid_token,
+        ):
             sent_count += 1
 
     return sent_count

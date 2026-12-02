@@ -4,7 +4,7 @@ from datetime import date, datetime, timezone
 from typing import Literal, Optional
 
 from bson import ObjectId
-from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Depends, HTTPException, Query, status
 from fastapi.security import OAuth2PasswordBearer
 from pydantic import BaseModel, ConfigDict, Field
 from pymongo import ReturnDocument
@@ -13,10 +13,6 @@ from pymongo.errors import PyMongoError
 from app.core.security import decode_access_token
 from app.db.mongo import customer_db, owner_db
 from app.services.fcm_service import send_fcm_notification, send_fcm_to_tokens
-from app.services.sms_service import (
-    notify_booking_status_update,
-    notify_owners_new_booking,
-)
 
 
 logger = logging.getLogger(__name__)
@@ -275,6 +271,24 @@ async def create_notification(
     await notifications.insert_one(notification)
 
 
+async def _remove_stale_owner_token(stale_token: str) -> None:
+    try:
+        await owner_fcm_tokens.delete_many({"fcm_token": stale_token})
+    except Exception:
+        logger.exception("Failed to delete stale owner FCM token")
+
+
+async def _clear_stale_customer_token(cust_id: str, stale_token: str) -> None:
+    try:
+        if ObjectId.is_valid(cust_id):
+            await customers.update_one(
+                {"_id": ObjectId(cust_id), "fcm_token": stale_token},
+                {"$unset": {"fcm_token": ""}},
+            )
+    except Exception:
+        logger.exception("Failed to clear stale customer FCM token")
+
+
 async def dispatch_fcm_push(
     recipient_role: str,
     title: str,
@@ -284,6 +298,7 @@ async def dispatch_fcm_push(
     booking_status: Optional[str] = None,
 ) -> None:
     try:
+        loop = asyncio.get_running_loop()
         payload_data = {
             "type": "booking_status" if recipient_role == "customer" else "booking_alert",
             "screen": "bookings",
@@ -306,6 +321,9 @@ async def dispatch_fcm_push(
                 title=title,
                 body=message,
                 data=payload_data,
+                on_invalid_token=lambda bad_tok: asyncio.run_coroutine_threadsafe(
+                    _remove_stale_owner_token(bad_tok), loop
+                ),
             )
 
         elif recipient_role == "customer" and customer_id and ObjectId.is_valid(customer_id):
@@ -321,6 +339,9 @@ async def dispatch_fcm_push(
                     title=title,
                     body=message,
                     data=payload_data,
+                    on_invalid_token=lambda bad_tok: asyncio.run_coroutine_threadsafe(
+                        _clear_stale_customer_token(customer_id, bad_tok), loop
+                    ),
                 )
     except Exception:
         logger.exception("Failed to send FCM push notification")
@@ -445,7 +466,6 @@ async def preview_booking(
 @router.post("/", status_code=status.HTTP_201_CREATED)
 async def create_booking(
     data: BookingCreate,
-    background_tasks: BackgroundTasks,
     customer_id: str = Depends(get_customer_id),
 ):
     try:
@@ -503,11 +523,6 @@ async def create_booking(
             customer_id=customer_id,
             booking_id=booking_id,
             booking_status="pending",
-        )
-
-        background_tasks.add_task(
-            notify_owners_new_booking,
-            dict(booking_data),
         )
 
         saved_booking = await bookings.find_one({
@@ -952,7 +967,6 @@ async def get_owner_booking(
 async def update_booking_status(
     booking_id: str,
     data: BookingStatusUpdate,
-    background_tasks: BackgroundTasks,
     user: dict = Depends(require_owner_or_admin),
 ):
     if not ObjectId.is_valid(booking_id):
@@ -1031,12 +1045,6 @@ async def update_booking_status(
             customer_id=customer_id,
             booking_id=booking_id,
             booking_status=data.status,
-        )
-
-        background_tasks.add_task(
-            notify_booking_status_update,
-            dict(updated),
-            data.status,
         )
 
         return {

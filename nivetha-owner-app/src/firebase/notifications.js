@@ -16,15 +16,18 @@ const firebaseConfig = {
   measurementId: "G-0S9LQZZNTG",
 };
 
+const DEFAULT_API_V1_BASE =
+  "https://nivetha-fastapi-backend-dm9u.onrender.com/api/v1";
+
 const RAW_API_BASE_URL =
   import.meta.env.VITE_API_BASE_URL ||
   import.meta.env.VITE_API_URL ||
-  "https://nivetha-fastapi-backend-dm9u.onrender.com/api/v1";
+  DEFAULT_API_V1_BASE;
 
 const normalizeApiV1Base = (url) => {
   const clean = String(url || "").replace(/\/+$/, "");
   if (!clean) {
-    return "https://nivetha-fastapi-backend-dm9u.onrender.com/api/v1";
+    return DEFAULT_API_V1_BASE;
   }
   return clean.endsWith("/api/v1") ? clean : `${clean}/api/v1`;
 };
@@ -51,6 +54,7 @@ const getStoredAuthToken = () => {
 const app = getApps().length > 0 ? getApps()[0] : initializeApp(firebaseConfig);
 
 let messagingInstance = null;
+let lastRegisteredKey = null;
 
 async function getMessagingIfSupported() {
   if (typeof window === "undefined") return null;
@@ -92,7 +96,9 @@ export async function requestOwnerNotificationToken(vapidKey) {
     return null;
   }
 
-  await navigator.serviceWorker.register("/firebase-messaging-sw.js");
+  const swRegistration = await navigator.serviceWorker.register(
+    "/firebase-messaging-sw.js"
+  );
   const readyRegistration = await navigator.serviceWorker.ready;
 
   const resolvedVapidKey =
@@ -102,7 +108,7 @@ export async function requestOwnerNotificationToken(vapidKey) {
 
   const token = await getToken(messaging, {
     ...(resolvedVapidKey ? { vapidKey: resolvedVapidKey } : {}),
-    serviceWorkerRegistration: readyRegistration,
+    serviceWorkerRegistration: readyRegistration || swRegistration,
   });
 
   if (token) {
@@ -113,38 +119,54 @@ export async function requestOwnerNotificationToken(vapidKey) {
 
 export async function registerOwnerFcmTokenWithBackend(
   authToken,
-  { vapidKey, apiBaseUrl = RAW_API_BASE_URL } = {}
+  { vapidKey, apiBaseUrl = RAW_API_BASE_URL, force = false } = {}
 ) {
-  const resolvedAuthToken =
-    (authToken && authToken.replace(/^Bearer\s+/i, "").trim()) ||
-    getStoredAuthToken();
+  try {
+    const resolvedAuthToken =
+      (authToken && authToken.replace(/^Bearer\s+/i, "").trim()) ||
+      getStoredAuthToken();
 
-  if (!resolvedAuthToken) return null;
+    if (!resolvedAuthToken) {
+      console.warn("Owner auth token missing; skipping FCM token registration.");
+      return null;
+    }
 
-  const fcmToken = await requestOwnerNotificationToken(vapidKey);
-  if (!fcmToken) return null;
+    const fcmToken = await requestOwnerNotificationToken(vapidKey);
+    if (!fcmToken) return null;
 
-  const base = normalizeApiV1Base(apiBaseUrl);
-  const response = await fetch(`${base}/notifications/register-token`, {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      Authorization: `Bearer ${resolvedAuthToken}`,
-    },
-    body: JSON.stringify({
-      fcm_token: fcmToken,
-      platform: "web",
-    }),
-  });
+    const base = normalizeApiV1Base(apiBaseUrl);
+    const tokenSuffix = resolvedAuthToken.slice(-12);
+    const dedupeKey = `${base}::${tokenSuffix}::${fcmToken}`;
+    if (!force && lastRegisteredKey === dedupeKey) {
+      return fcmToken;
+    }
 
-  if (!response.ok) {
-    const errText = await response.text();
-    throw new Error(
-      `Failed to register owner FCM token (${response.status}): ${errText}`
-    );
+    const response = await fetch(`${base}/notifications/register-token`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${resolvedAuthToken}`,
+      },
+      body: JSON.stringify({
+        fcm_token: fcmToken,
+        platform: "web",
+      }),
+    });
+
+    if (!response.ok) {
+      const errText = await response.text();
+      console.warn(
+        `Failed to register owner FCM token (${response.status}): ${errText}`
+      );
+      return null;
+    }
+
+    lastRegisteredKey = dedupeKey;
+    return fcmToken;
+  } catch (err) {
+    console.warn("Error registering owner FCM token:", err);
+    return null;
   }
-
-  return fcmToken;
 }
 
 export function listenForegroundNotifications(onNotify) {
@@ -152,10 +174,21 @@ export function listenForegroundNotifications(onNotify) {
   let unsubscribe = null;
 
   getMessagingIfSupported().then((messaging) => {
-    if (!active || !messaging) return;
-    unsubscribe = onMessage(messaging, (payload) => {
-      onNotify?.(payload);
+    if (!messaging) return;
+    const unsub = onMessage(messaging, (payload) => {
+      if (!active) return;
+      try {
+        onNotify?.(payload);
+      } catch (err) {
+        console.warn("Error in foreground notification handler:", err);
+      }
     });
+
+    if (!active) {
+      if (typeof unsub === "function") unsub();
+    } else {
+      unsubscribe = unsub;
+    }
   });
 
   return () => {

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import {
   CalendarDays,
@@ -156,15 +156,25 @@ export default function Dashboard() {
   const [error, setError] = useState("");
   const [liveAlert, setLiveAlert] = useState(null);
 
+  const isMountedRef = useRef(true);
+
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+    };
+  }, []);
+
   const loadBookings = useCallback(async (isRefresh = false) => {
     try {
-      if (isRefresh) {
-        setRefreshing(true);
-      } else {
-        setLoading(true);
+      if (isMountedRef.current) {
+        if (isRefresh) {
+          setRefreshing(true);
+        } else {
+          setLoading(true);
+        }
+        setError("");
       }
-
-      setError("");
 
       const endpoints = ["/bookings/owner/all", "/bookings/", "/bookings"];
       let response = null;
@@ -187,12 +197,18 @@ export default function Dashboard() {
         throw lastError || new Error("Unable to load dashboard data.");
       }
 
-      setBookings(getBookingList(response));
+      if (isMountedRef.current) {
+        setBookings(getBookingList(response));
+      }
     } catch (err) {
-      setError(getErrorMessage(err));
+      if (isMountedRef.current) {
+        setError(getErrorMessage(err));
+      }
     } finally {
-      setLoading(false);
-      setRefreshing(false);
+      if (isMountedRef.current) {
+        setLoading(false);
+        setRefreshing(false);
+      }
     }
   }, []);
 
@@ -217,9 +233,15 @@ export default function Dashboard() {
       if (!active) return;
 
       unsubscribe = listenForegroundNotifications((payload) => {
-        const title = payload?.notification?.title || "New Booking Update";
+        if (!active || !isMountedRef.current) return;
+
+        const title =
+          payload?.notification?.title ||
+          payload?.data?.title ||
+          "New Booking Update";
         const body =
           payload?.notification?.body ||
+          payload?.data?.body ||
           "A new catering booking activity arrived.";
         const bookingId = payload?.data?.booking_id || null;
 
@@ -239,11 +261,25 @@ export default function Dashboard() {
     };
   }, [loadBookings]);
 
-  const stats = useMemo(() => {
-    const countByStatus = (status) =>
-      bookings.filter((booking) => getStatus(booking) === status).length;
+  const pendingCount = useMemo(
+    () => bookings.filter((booking) => getStatus(booking) === "pending").length,
+    [bookings]
+  );
 
-    return [
+  const confirmedCount = useMemo(
+    () =>
+      bookings.filter((booking) => getStatus(booking) === "confirmed").length,
+    [bookings]
+  );
+
+  const completedCount = useMemo(
+    () =>
+      bookings.filter((booking) => getStatus(booking) === "completed").length,
+    [bookings]
+  );
+
+  const stats = useMemo(
+    () => [
       {
         label: "Total Bookings",
         value: bookings.length,
@@ -253,27 +289,28 @@ export default function Dashboard() {
       },
       {
         label: "Pending Requests",
-        value: countByStatus("pending"),
+        value: pendingCount,
         description: "Awaiting your response",
         icon: Clock3,
         theme: "orange",
       },
       {
         label: "Confirmed Events",
-        value: countByStatus("confirmed"),
+        value: confirmedCount,
         description: "Ready for planning",
         icon: CalendarCheck,
         theme: "cyan",
       },
       {
         label: "Completed Events",
-        value: countByStatus("completed"),
+        value: completedCount,
         description: "Successfully completed",
         icon: CheckCircle2,
         theme: "green",
       },
-    ];
-  }, [bookings]);
+    ],
+    [bookings.length, pendingCount, confirmedCount, completedCount]
+  );
 
   const recentBookings = useMemo(() => {
     return [...bookings]
@@ -288,9 +325,6 @@ export default function Dashboard() {
       })
       .slice(0, 5);
   }, [bookings]);
-
-  const pendingCount = stats[1].value;
-  const confirmedCount = stats[2].value;
 
   return (
     <main className="dashboard-page">
