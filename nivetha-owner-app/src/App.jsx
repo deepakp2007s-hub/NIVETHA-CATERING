@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { useAuth } from "./context/AuthContext";
 import AppRoutes from "./routes/AppRoutes";
@@ -12,21 +12,19 @@ import {
 } from "./firebase/notifications";
 import "./App.css";
 
-// Firebase Console -> Project settings -> Cloud Messaging -> Web Push certificates-ல எடுத்த VAPID key-ஐ இங்கே போடு
-const VAPID_KEY =
- "BNq-QUr7FxGY4dV6B-45bWGBcFPziKEW1eTxKj-peF0bfwm5QpgDxDHh-t0YybIpy7041e5ZP5Jz1B6s0__1JvE";
 export default function App() {
   const { isAuthenticated, loading } = useAuth();
   const navigate = useNavigate();
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [bannerNotification, setBannerNotification] = useState(null);
+  const lastBannerKeyRef = useRef("");
 
   const closeSidebar = () => setSidebarOpen(false);
 
   useEffect(() => {
     if (!isAuthenticated) return;
 
-    registerOwnerFcmTokenWithBackend(undefined, { vapidKey: VAPID_KEY });
+    registerOwnerFcmTokenWithBackend();
 
     const unsubscribe = listenForegroundNotifications((payload) => {
       const title =
@@ -36,9 +34,9 @@ export default function App() {
       const body =
         payload?.notification?.body ||
         payload?.data?.body ||
-        "புதிய அப்டேட் வந்துள்ளது";
+        "New catering booking update";
       const bookingId =
-        payload?.data?.booking_id || payload?.data?.bookingId || null;
+        payload?.data?.booking_id || payload?.data?.bookingId || "";
       const targetPath =
         payload?.data?.url ||
         (bookingId
@@ -46,6 +44,17 @@ export default function App() {
           : payload?.data?.screen === "bookings"
           ? "/bookings"
           : "/notifications");
+
+      const dedupeKey = `${title}::${body}::${targetPath}`;
+      if (lastBannerKeyRef.current === dedupeKey) {
+        return;
+      }
+      lastBannerKeyRef.current = dedupeKey;
+      window.setTimeout(() => {
+        if (lastBannerKeyRef.current === dedupeKey) {
+          lastBannerKeyRef.current = "";
+        }
+      }, 2500);
 
       setBannerNotification({
         id: Date.now(),
@@ -129,7 +138,7 @@ export default function App() {
             {bannerNotification.body}
           </p>
           <span style={{ fontSize: "11px", color: "#d9a441" }}>
-            திறக்க இங்கே கிளிக் செய்யவும் →
+            Open booking details →
           </span>
         </div>
       )}

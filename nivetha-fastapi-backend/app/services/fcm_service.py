@@ -1,10 +1,10 @@
+import hashlib
 import json
 import logging
 import os
 from pathlib import Path
 from threading import Lock
 from typing import Any, Callable, Iterable, Optional
-from urllib.parse import urljoin, urlsplit
 
 import firebase_admin
 from firebase_admin import credentials, exceptions, messaging
@@ -12,10 +12,16 @@ from firebase_admin import credentials, exceptions, messaging
 
 logger = logging.getLogger("nivetha_catering.fcm")
 _INITIALIZATION_LOCK = Lock()
-DEFAULT_CREDENTIALS_FILENAME = (
-    "nivetha-catering-firebase-adminsdk-fbsvc-14ada43752.json"
-)
+
+DEFAULT_CREDENTIALS_FILENAME = "nivetha-catering-85df2701cf28.json"
 DEFAULT_ANDROID_CHANNEL_ID = "nivetha_catering_alerts"
+EXPECTED_PROJECT_ID = "nivetha-catering"
+
+
+def _token_hint(token: str) -> str:
+    """Return a short non-sensitive fingerprint for structured logs."""
+    digest = hashlib.sha256(token.encode("utf-8")).hexdigest()[:10]
+    return f"tok_{digest}"
 
 
 def _resolve_credentials_path() -> Optional[str]:
@@ -34,6 +40,10 @@ def _resolve_credentials_path() -> Optional[str]:
         for candidate in candidates:
             if candidate.is_file():
                 return str(candidate.resolve())
+        logger.warning(
+            "Configured FIREBASE_CREDENTIALS_PATH not found at %s",
+            configured_path,
+        )
 
     for root in search_roots:
         exact_candidate = root / DEFAULT_CREDENTIALS_FILENAME
@@ -48,20 +58,41 @@ def _resolve_credentials_path() -> Optional[str]:
     return None
 
 
+def _validate_project_id(cert_dict: dict[str, Any]) -> None:
+    proj = (cert_dict.get("project_id") or "").strip()
+    if proj and proj != EXPECTED_PROJECT_ID:
+        logger.warning(
+            "Firebase credential project_id '%s' differs from expected '%s'",
+            proj,
+            EXPECTED_PROJECT_ID,
+        )
+
+
 def _build_credential() -> Optional[credentials.Certificate]:
-    """Build Firebase certificate from env JSON string first, then file path."""
+    """Build Firebase certificate from env JSON first, then file path."""
     raw_json = (os.getenv("FIREBASE_CREDENTIALS_JSON") or "").strip()
     if raw_json:
         try:
             parsed_dict: dict[str, Any] = json.loads(raw_json)
-            if isinstance(parsed_dict, dict) and parsed_dict:
+            if isinstance(parsed_dict, dict) and parsed_dict.get("private_key"):
+                _validate_project_id(parsed_dict)
                 return credentials.Certificate(parsed_dict)
-            logger.warning("FIREBASE_CREDENTIALS_JSON is not a valid JSON object.")
-        except json.JSONDecodeError:
+            logger.warning("FIREBASE_CREDENTIALS_JSON missing valid structure.")
+        except Exception:
             logger.exception("Failed to parse FIREBASE_CREDENTIALS_JSON.")
 
     credential_path = _resolve_credentials_path()
     if credential_path:
+        try:
+            with open(credential_path, "r", encoding="utf-8") as fh:
+                parsed_file = json.load(fh)
+            if isinstance(parsed_file, dict):
+                _validate_project_id(parsed_file)
+        except Exception:
+            logger.warning(
+                "Could not inspect project_id from credentials file %s",
+                credential_path,
+            )
         return credentials.Certificate(credential_path)
 
     return None
@@ -80,69 +111,50 @@ def _init_firebase() -> bool:
             cert = _build_credential()
             if cert is None:
                 logger.warning(
-                    "Firebase Admin credentials were not found; push notifications are disabled."
+                    "fcm_init_skipped reason=missing_credentials project_id=%s",
+                    EXPECTED_PROJECT_ID,
                 )
                 return False
 
             firebase_admin.initialize_app(cert)
-            logger.info("Firebase Admin initialized successfully.")
+            app = firebase_admin.get_app()
+            logger.info(
+                "fcm_init_success project_id=%s",
+                getattr(app, "project_id", EXPECTED_PROJECT_ID),
+            )
             return True
-        except Exception:
-            logger.exception("Firebase Admin initialization failed.")
+        except Exception as exc:
+            logger.exception(
+                "fcm_init_failed project_id=%s error_type=%s",
+                EXPECTED_PROJECT_ID,
+                type(exc).__name__,
+            )
             return False
 
 
-def _owner_app_booking_url(data: dict[str, str]) -> Optional[str]:
-    """Build an absolute HTTPS URL for web-push clicks, if configured."""
-    base_url = (
-        os.getenv("OWNER_URL")
-        or os.getenv("FRONTEND_URL")
-        or ""
-    ).strip()
-    if not base_url:
-        return None
+def is_confirmed_unregistered_token_error(exc: Exception) -> bool:
+    """Return True ONLY when FCM explicitly confirms the token is UNREGISTERED.
 
-    parsed = urlsplit(base_url)
-    if parsed.scheme.lower() != "https" or not parsed.netloc:
-        logger.warning(
-            "OWNER_URL/FRONTEND_URL must be an absolute HTTPS URL; "
-            "sending web push without an FCM click link."
-        )
-        return None
+    Never returns True for PermissionDeniedError (403), third-party webpush
+    auth/VAPID errors, IAM errors, invalid arguments, or network failures.
+    """
+    if isinstance(exc, exceptions.PermissionDeniedError):
+        return False
 
-    booking_id = data.get("booking_id") or data.get("bookingId") or ""
-    path = (
-        f"/bookings/{booking_id}"
-        if booking_id
-        else "/bookings"
-    )
-    target_url = urljoin(base_url.rstrip("/") + "/", path.lstrip("/"))
-
-    target_parsed = urlsplit(target_url)
-    if target_parsed.scheme.lower() != "https" or not target_parsed.netloc:
-        return None
-
-    return target_url
-
-
-def is_invalid_fcm_token_error(exc: Exception) -> bool:
-    """Return True only for errors that clearly indicate an unusable token."""
     if isinstance(exc, messaging.UnregisteredError):
         return True
 
     if isinstance(exc, exceptions.FirebaseError):
         code = (getattr(exc, "code", "") or "").upper()
-        if code in {"UNREGISTERED", "NOT_FOUND"}:
+        if code == "UNREGISTERED":
             return True
 
     message = str(exc).lower()
-    return any(
-        marker in message
-        for marker in (
-            "requested entity was not found",
-            "registration token is not registered",
-            "registration-token-not-registered",
-        )
+    if "permission denied" in message or "third party webpush" in message:
+        return False
+
+    return "requested entity was not found" in message or (
+        "registration token is not registered" in message
     )
 
 
@@ -155,7 +167,10 @@ def _invoke_invalid_token_callback(
     try:
         on_invalid_token(token)
     except Exception:
-        logger.exception("Failed to clean up invalid FCM token.")
+        logger.exception(
+            "fcm_stale_token_cleanup_failed token_hint=%s",
+            _token_hint(token),
+        )
 
 
 def send_fcm_notification(
@@ -165,17 +180,16 @@ def send_fcm_notification(
     data: Optional[dict[str, str]] = None,
     on_invalid_token: Optional[Callable[[str], None]] = None,
 ) -> Optional[str]:
-    """Send one Firebase Cloud Messaging notification.
-
-    Returns the Firebase message ID on success, or None when sending fails.
-    """
+    """Send one FCM notification and return message ID on success, or None."""
     if not isinstance(token, str) or not token.strip():
         return None
 
     clean_token = token.strip()
+    hint = _token_hint(clean_token)
 
     try:
         if not _init_firebase():
+            logger.warning("fcm_send_skipped reason=firebase_not_initialized token_hint=%s", hint)
             return None
 
         string_data = {
@@ -184,20 +198,10 @@ def send_fcm_notification(
             if value is not None
         }
 
-        webpush_options: dict[str, Any] = {
-            "headers": {"Urgency": "high"},
-            "notification": messaging.WebpushNotification(
-                title=title,
-                body=body,
-                renotify=True,
-            ),
-        }
-
-        target_url = _owner_app_booking_url(string_data)
-        if target_url:
-            webpush_options["fcm_options"] = messaging.WebpushFCMOptions(
-                link=target_url
-            )
+        booking_id = string_data.get("booking_id", "")
+        target_link = (
+            f"/bookings/{booking_id}" if booking_id else "/bookings"
+        )
 
         message = messaging.Message(
             notification=messaging.Notification(
@@ -212,22 +216,50 @@ def send_fcm_notification(
                     channel_id=DEFAULT_ANDROID_CHANNEL_ID,
                 ),
             ),
-            webpush=messaging.WebpushConfig(**webpush_options),
+            webpush=messaging.WebpushConfig(
+                headers={"Urgency": "high"},
+                notification=messaging.WebpushNotification(
+                    title=title,
+                    body=body,
+                    renotify=True,
+                ),
+                fcm_options=messaging.WebpushFCMOptions(
+                    link=target_link,
+                ),
+            ),
             token=clean_token,
         )
 
         message_id = messaging.send(message, app=firebase_admin.get_app())
-        logger.info("FCM notification sent successfully.")
+        logger.info(
+            "fcm_send_success token_hint=%s booking_id=%s",
+            hint,
+            booking_id or "none",
+        )
         return message_id
 
     except Exception as exc:
-        if is_invalid_fcm_token_error(exc):
+        err_code = getattr(exc, "code", None) or type(exc).__name__
+        if is_confirmed_unregistered_token_error(exc):
             logger.warning(
-                "Unregistered FCM token detected; cleaning up stale token."
+                "fcm_token_unregistered token_hint=%s error=%s; cleaning up token",
+                hint,
+                err_code,
             )
             _invoke_invalid_token_callback(on_invalid_token, clean_token)
+        elif isinstance(exc, exceptions.PermissionDeniedError):
+            logger.error(
+                "fcm_permission_denied token_hint=%s error=%s detail=%s (retaining token; check VAPID/WebPush/IAM)",
+                hint,
+                err_code,
+                str(exc),
+            )
         else:
-            logger.exception("Failed to send FCM push notification.")
+            logger.exception(
+                "fcm_send_failed token_hint=%s error=%s",
+                hint,
+                err_code,
+            )
         return None
 
 
@@ -259,4 +291,5 @@ def send_fcm_to_tokens(
         ):
             sent_count += 1
 
+    logger.info("fcm_multicast_summary unique_tokens=%d sent=%d", len(seen_tokens), sent_count)
     return sent_count

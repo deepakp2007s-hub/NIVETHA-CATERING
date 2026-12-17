@@ -2,7 +2,6 @@ import asyncio
 import logging
 from datetime import date, datetime, timezone
 from typing import Literal, Optional
-from zoneinfo import ZoneInfo
 
 from bson import ObjectId
 from fastapi import APIRouter, Depends, HTTPException, Query, status
@@ -29,11 +28,10 @@ owner_fcm_tokens = owner_db["fcm_tokens"]
 customer_oauth2_scheme = OAuth2PasswordBearer(
     tokenUrl="/api/v1/auth/customer/login"
 )
+
 staff_oauth2_scheme = OAuth2PasswordBearer(
     tokenUrl="/api/v1/auth/owner-login"
 )
-
-INDIA_TIMEZONE = ZoneInfo("Asia/Kolkata")
 
 
 # ---------------------------------------------------------------------------
@@ -67,11 +65,11 @@ BookingStatus = Literal[
 class SelectedFoodItem(BaseModel):
     model_config = ConfigDict(extra="ignore")
 
-    food_id: str = Field(min_length=1, max_length=100)
-    # These client-supplied display values are intentionally ignored.
-    # Food names/categories are loaded from the database.
+    food_id: str
     food_name: Optional[str] = None
-    category: Optional[Literal["Breakfast", "Lunch", "Dinner", "Sweets"]] = None
+    category: Optional[
+        Literal["Breakfast", "Lunch", "Dinner", "Sweets"]
+    ] = None
 
 
 class BookingCreate(BaseModel):
@@ -91,12 +89,13 @@ class BookingCreate(BaseModel):
     food_preference: FoodPreference
     selected_foods: list[SelectedFoodItem] = Field(default_factory=list)
 
-    special_requirements: Optional[str] = Field(default=None, max_length=2000)
+    special_requirements: Optional[str] = Field(
+        default=None,
+        max_length=2000,
+    )
 
 
 class BookingStatusUpdate(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
     status: Literal["confirmed", "rejected", "completed", "cancelled"]
     owner_note: Optional[str] = Field(default=None, max_length=1000)
 
@@ -108,16 +107,19 @@ class BookingStatusUpdate(BaseModel):
 def get_token_payload(token: str) -> dict:
     try:
         payload = decode_access_token(token)
+
         if not payload:
             raise HTTPException(
                 status_code=status.HTTP_401_UNAUTHORIZED,
                 detail="Invalid or expired token",
             )
+
         return payload
+
     except HTTPException:
         raise
+
     except Exception:
-        logger.exception("Access-token decoding failed")
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Invalid or expired token",
@@ -136,6 +138,7 @@ async def get_customer_id(
         )
 
     customer_id = payload.get("sub")
+
     if not customer_id or not ObjectId.is_valid(customer_id):
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
@@ -160,18 +163,16 @@ async def require_owner_or_admin(
 
 
 # ---------------------------------------------------------------------------
-# SERIALIZATION AND DATABASE HELPERS
+# HELPERS
 # ---------------------------------------------------------------------------
 
-def serialize_booking(booking: Optional[dict]) -> dict:
+def serialize_booking(booking: dict) -> dict:
     if not booking:
         return {}
 
     result = dict(booking)
     result["id"] = str(result.pop("_id", ""))
 
-    # Older records may contain status="deleted". The customer-facing API
-    # presents that legacy value as cancelled.
     if result.get("status") == "deleted":
         result["status"] = "cancelled"
 
@@ -188,6 +189,7 @@ def serialize_booking(booking: Optional[dict]) -> dict:
         "owner_hidden_at",
     ):
         value = result.get(key)
+
         if isinstance(value, (datetime, date)):
             result[key] = value.isoformat()
 
@@ -202,33 +204,34 @@ def serialize_food(food: dict) -> dict:
     }
 
 
-async def validate_selected_foods(items: list[SelectedFoodItem]) -> list[dict]:
+async def validate_selected_foods(
+    items: list[SelectedFoodItem],
+) -> list[dict]:
     validated_foods = []
     seen_ids = set()
 
     for item in items:
-        food_id = item.food_id.strip()
-
-        if not ObjectId.is_valid(food_id):
+        if not ObjectId.is_valid(item.food_id):
             raise HTTPException(
                 status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-                detail=f"Invalid food ID: {food_id}",
+                detail=f"Invalid food ID: {item.food_id}",
             )
 
-        normalized_id = str(ObjectId(food_id))
-        if normalized_id in seen_ids:
+        if item.food_id in seen_ids:
             raise HTTPException(
                 status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
                 detail="Duplicate food selection is not allowed",
             )
 
-        seen_ids.add(normalized_id)
-        food = await foods.find_one({"_id": ObjectId(normalized_id)})
+        seen_ids.add(item.food_id)
+        food_object_id = ObjectId(item.food_id)
+
+        food = await foods.find_one({"_id": food_object_id})
 
         if not food:
             raise HTTPException(
                 status_code=status.HTTP_404_NOT_FOUND,
-                detail=f"Food item not found: {normalized_id}",
+                detail=f"Food item not found: {item.food_id}",
             )
 
         if food.get("is_available") is False:
@@ -270,40 +273,18 @@ async def _remove_stale_owner_token(stale_token: str) -> None:
     try:
         await owner_fcm_tokens.delete_many({"fcm_token": stale_token})
     except Exception:
-        logger.exception("Failed to delete stale owner FCM token")
+        logger.exception("Failed to delete unregistered owner FCM token")
 
 
-async def _clear_stale_customer_token(
-    customer_id: str,
-    stale_token: str,
-) -> None:
+async def _clear_stale_customer_token(cust_id: str, stale_token: str) -> None:
     try:
-        if ObjectId.is_valid(customer_id):
+        if ObjectId.is_valid(cust_id):
             await customers.update_one(
-                {
-                    "_id": ObjectId(customer_id),
-                    "fcm_token": stale_token,
-                },
+                {"_id": ObjectId(cust_id), "fcm_token": stale_token},
                 {"$unset": {"fcm_token": ""}},
             )
     except Exception:
-        logger.exception("Failed to clear stale customer FCM token")
-
-
-def _schedule_token_cleanup(loop, cleanup_coro) -> None:
-    """Schedule async token cleanup from the synchronous FCM worker thread."""
-    try:
-        future = asyncio.run_coroutine_threadsafe(cleanup_coro, loop)
-
-        def log_cleanup_error(done_future):
-            try:
-                done_future.result()
-            except Exception:
-                logger.exception("FCM token cleanup task failed")
-
-        future.add_done_callback(log_cleanup_error)
-    except Exception:
-        logger.exception("Could not schedule FCM token cleanup")
+        logger.exception("Failed to clear unregistered customer FCM token")
 
 
 async def dispatch_fcm_push(
@@ -314,15 +295,10 @@ async def dispatch_fcm_push(
     booking_id: Optional[str] = None,
     booking_status: Optional[str] = None,
 ) -> None:
-    """Send push notifications without allowing FCM errors to break bookings."""
     try:
         loop = asyncio.get_running_loop()
         payload_data = {
-            "type": (
-                "booking_status"
-                if recipient_role == "customer"
-                else "booking_alert"
-            ),
+            "type": "booking_status" if recipient_role == "customer" else "booking_alert",
             "screen": "bookings",
             "booking_id": booking_id or "",
             "status": booking_status or "",
@@ -336,70 +312,37 @@ async def dispatch_fcm_push(
                 },
                 {"fcm_token": 1},
             )
-
-            # De-duplicate tokens and ignore malformed empty values.
-            tokens = list(
-                {
-                    str(doc.get("fcm_token", "")).strip()
-                    async for doc in cursor
-                    if str(doc.get("fcm_token", "")).strip()
-                }
-            )
-
-            if not tokens:
-                logger.info("No active owner/admin FCM tokens found")
-                return
-
-            def on_invalid_owner_token(bad_token: str) -> None:
-                _schedule_token_cleanup(
-                    loop,
-                    _remove_stale_owner_token(bad_token),
-                )
-
+            tokens = [doc.get("fcm_token") async for doc in cursor]
             await asyncio.to_thread(
                 send_fcm_to_tokens,
                 tokens=tokens,
                 title=title,
                 body=message,
                 data=payload_data,
-                on_invalid_token=on_invalid_owner_token,
+                on_invalid_token=lambda bad_tok: asyncio.run_coroutine_threadsafe(
+                    _remove_stale_owner_token(bad_tok), loop
+                ),
             )
 
-        elif (
-            recipient_role == "customer"
-            and customer_id
-            and ObjectId.is_valid(customer_id)
-        ):
+        elif recipient_role == "customer" and customer_id and ObjectId.is_valid(customer_id):
             customer_doc = await customers.find_one(
                 {"_id": ObjectId(customer_id)},
                 {"fcm_token": 1},
             )
-            token = str((customer_doc or {}).get("fcm_token") or "").strip()
-
-            if not token:
-                logger.info(
-                    "Customer %s has no registered FCM token",
-                    customer_id,
+            token = (customer_doc or {}).get("fcm_token")
+            if token:
+                await asyncio.to_thread(
+                    send_fcm_notification,
+                    token=token,
+                    title=title,
+                    body=message,
+                    data=payload_data,
+                    on_invalid_token=lambda bad_tok: asyncio.run_coroutine_threadsafe(
+                        _clear_stale_customer_token(customer_id, bad_tok), loop
+                    ),
                 )
-                return
-
-            def on_invalid_customer_token(bad_token: str) -> None:
-                _schedule_token_cleanup(
-                    loop,
-                    _clear_stale_customer_token(customer_id, bad_token),
-                )
-
-            await asyncio.to_thread(
-                send_fcm_notification,
-                token=token,
-                title=title,
-                body=message,
-                data=payload_data,
-                on_invalid_token=on_invalid_customer_token,
-            )
-
     except Exception:
-        logger.exception("Failed to send FCM push notification")
+        logger.exception("Failed to dispatch FCM push notification")
 
 
 async def notify_safely(
@@ -410,7 +353,6 @@ async def notify_safely(
     booking_id: Optional[str] = None,
     booking_status: Optional[str] = None,
 ) -> None:
-    """Persist the in-app notification and attempt a push independently."""
     try:
         await create_notification(
             recipient_role=recipient_role,
@@ -433,8 +375,8 @@ async def notify_safely(
 
 
 def owner_visible_query(extra: Optional[dict] = None) -> dict:
-    """Return bookings visible in the owner dashboard."""
-    query = {
+    """Filter out bookings hidden/soft-deleted by owner."""
+    query: dict = {
         "hidden_for_owner": {"$ne": True},
         "status": {"$ne": "deleted"},
     }
@@ -443,8 +385,11 @@ def owner_visible_query(extra: Optional[dict] = None) -> dict:
     return query
 
 
-def booking_query_for_customer(booking_id: str, customer_id: str) -> dict:
-    """Customers can still view their own records hidden from the owner."""
+def booking_query_for_customer(
+    booking_id: str,
+    customer_id: str,
+) -> dict:
+    """Customer always sees their bookings even if owner soft-deleted them."""
     return {
         "_id": ObjectId(booking_id),
         "customer_id": ObjectId(customer_id),
@@ -452,36 +397,21 @@ def booking_query_for_customer(booking_id: str, customer_id: str) -> dict:
 
 
 async def build_booking_data(data: BookingCreate) -> dict:
-    today_in_india = datetime.now(INDIA_TIMEZONE).date()
-
-    if data.event_date < today_in_india:
+    if data.event_date < date.today():
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Event date cannot be in the past",
         )
 
-    event_time = data.event_time.strip()
-    location = data.location.strip()
-
-    if not event_time:
-        raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-            detail="Event time is required",
-        )
-
-    if len(location) < 3:
-        raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-            detail="A valid event location is required",
-        )
-
-    selected_foods = await validate_selected_foods(data.selected_foods)
+    selected_foods = await validate_selected_foods(
+        data.selected_foods
+    )
 
     return {
         "function_type": data.function_type,
         "event_date": data.event_date.isoformat(),
-        "event_time": event_time,
-        "location": location,
+        "event_time": data.event_time.strip(),
+        "location": data.location.strip(),
         "persons_count": data.persons_count,
         "catering_service_required": data.catering_service_required,
         "cooking_service": data.cooking_service,
@@ -492,7 +422,6 @@ async def build_booking_data(data: BookingCreate) -> dict:
         "special_requirements": (
             data.special_requirements.strip()
             if data.special_requirements
-            and data.special_requirements.strip()
             else None
         ),
     }
@@ -500,7 +429,7 @@ async def build_booking_data(data: BookingCreate) -> dict:
 
 # ---------------------------------------------------------------------------
 # CUSTOMER: BOOKING PREVIEW
-# --------------------------------------------------------------------------------------
+# ---------------------------------------------------------------------------
 
 @router.post("/preview")
 async def preview_booking(
@@ -509,13 +438,16 @@ async def preview_booking(
 ):
     try:
         booking_data = await build_booking_data(data)
+
         return {
             "success": True,
             "message": "Booking preview generated successfully",
             "booking": booking_data,
         }
+
     except HTTPException:
         raise
+
     except PyMongoError:
         logger.exception("Database error while generating booking preview")
         raise HTTPException(
@@ -536,7 +468,10 @@ async def create_booking(
 ):
     try:
         customer_object_id = ObjectId(customer_id)
-        customer = await customers.find_one({"_id": customer_object_id})
+
+        customer = await customers.find_one(
+            {"_id": customer_object_id}
+        )
 
         if not customer:
             raise HTTPException(
@@ -544,12 +479,10 @@ async def create_booking(
                 detail="Customer account not found",
             )
 
-        pending_count = await bookings.count_documents(
-            {
-                "customer_id": customer_object_id,
-                "status": "pending",
-            }
-        )
+        pending_count = await bookings.count_documents({
+            "customer_id": customer_object_id,
+            "status": "pending",
+        })
 
         if pending_count >= 5:
             raise HTTPException(
@@ -560,25 +493,20 @@ async def create_booking(
         booking_data = await build_booking_data(data)
         now = datetime.now(timezone.utc)
 
-        customer_name = (
-            customer.get("name")
-            or customer.get("full_name")
-            or "Customer"
-        )
-
-        booking_data.update(
-            {
-                "customer_id": customer_object_id,
-                "customer_name": customer_name,
-                "customer_email": customer.get("email", ""),
-                "customer_phone": customer.get("phone", ""),
-                "status": "pending",
-                "hidden_for_owner": False,
-                "owner_note": None,
-                "created_at": now,
-                "updated_at": now,
-            }
-        )
+        booking_data.update({
+            "customer_id": customer_object_id,
+            "customer_name": (
+                customer.get("name")
+                or customer.get("full_name", "")
+            ),
+            "customer_email": customer.get("email", ""),
+            "customer_phone": customer.get("phone", ""),
+            "status": "pending",
+            "hidden_for_owner": False,
+            "owner_note": None,
+            "created_at": now,
+            "updated_at": now,
+        })
 
         result = await bookings.insert_one(booking_data)
         booking_id = str(result.inserted_id)
@@ -587,7 +515,7 @@ async def create_booking(
             recipient_role="owner",
             title="New Catering Booking",
             message=(
-                f"{customer_name} submitted a new "
+                f"{booking_data['customer_name']} submitted a new "
                 f"{booking_data['function_type']} booking."
             ),
             customer_id=customer_id,
@@ -595,7 +523,9 @@ async def create_booking(
             booking_status="pending",
         )
 
-        saved_booking = await bookings.find_one({"_id": result.inserted_id})
+        saved_booking = await bookings.find_one({
+            "_id": result.inserted_id
+        })
 
         return {
             "success": True,
@@ -605,12 +535,14 @@ async def create_booking(
 
     except HTTPException:
         raise
+
     except PyMongoError:
         logger.exception("Database error while creating booking")
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail="Unable to create booking",
         )
+
     except Exception:
         logger.exception("Unexpected error while creating booking")
         raise HTTPException(
@@ -620,7 +552,7 @@ async def create_booking(
 
 
 # ---------------------------------------------------------------------------
-# CUSTOMER: MY BOOKINGS
+# CUSTOMER: MY BOOKINGS (COMMON ALIASES /my & /my-bookings)
 # ---------------------------------------------------------------------------
 
 @router.get("/my")
@@ -631,7 +563,10 @@ async def get_my_bookings(
     customer_id: str = Depends(get_customer_id),
 ):
     try:
-        query = {"customer_id": ObjectId(customer_id)}
+        query = {
+            "customer_id": ObjectId(customer_id),
+        }
+
         total = await bookings.count_documents(query)
 
         cursor = (
@@ -641,7 +576,10 @@ async def get_my_bookings(
             .limit(limit)
         )
 
-        results = [serialize_booking(item) async for item in cursor]
+        results = [
+            serialize_booking(booking)
+            async for booking in cursor
+        ]
 
         return {
             "success": True,
@@ -652,6 +590,7 @@ async def get_my_bookings(
             "total_pages": (total + limit - 1) // limit,
             "bookings": results,
         }
+
     except PyMongoError:
         logger.exception("Database error while fetching customer bookings")
         raise HTTPException(
@@ -682,22 +621,35 @@ async def update_my_booking(
 
         updated = await bookings.find_one_and_update(
             {
-                **booking_query_for_customer(booking_id, customer_id),
+                **booking_query_for_customer(
+                    booking_id,
+                    customer_id,
+                ),
                 "status": "pending",
             },
-            {"$set": {**booking_data, "updated_at": now}},
+            {
+                "$set": {
+                    **booking_data,
+                    "updated_at": now,
+                }
+            },
             return_document=ReturnDocument.AFTER,
         )
 
         if not updated:
             existing = await bookings.find_one(
-                booking_query_for_customer(booking_id, customer_id)
+                booking_query_for_customer(
+                    booking_id,
+                    customer_id,
+                )
             )
+
             if not existing:
                 raise HTTPException(
                     status_code=status.HTTP_404_NOT_FOUND,
                     detail="Booking not found",
                 )
+
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail="Only pending bookings can be edited",
@@ -720,8 +672,10 @@ async def update_my_booking(
             "message": "Booking updated successfully",
             "booking": serialize_booking(updated),
         }
+
     except HTTPException:
         raise
+
     except PyMongoError:
         logger.exception("Database error while updating booking")
         raise HTTPException(
@@ -748,7 +702,10 @@ async def cancel_booking(
     try:
         updated = await bookings.find_one_and_update(
             {
-                **booking_query_for_customer(booking_id, customer_id),
+                **booking_query_for_customer(
+                    booking_id,
+                    customer_id,
+                ),
                 "status": "pending",
             },
             {
@@ -762,13 +719,18 @@ async def cancel_booking(
 
         if not updated:
             existing = await bookings.find_one(
-                booking_query_for_customer(booking_id, customer_id)
+                booking_query_for_customer(
+                    booking_id,
+                    customer_id,
+                )
             )
+
             if not existing:
                 raise HTTPException(
                     status_code=status.HTTP_404_NOT_FOUND,
                     detail="Booking not found",
                 )
+
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail="Only pending bookings can be cancelled",
@@ -791,8 +753,10 @@ async def cancel_booking(
             "message": "Booking cancelled successfully",
             "booking": serialize_booking(updated),
         }
+
     except HTTPException:
         raise
+
     except PyMongoError:
         logger.exception("Database error while cancelling booking")
         raise HTTPException(
@@ -802,7 +766,7 @@ async def cancel_booking(
 
 
 # ---------------------------------------------------------------------------
-# OWNER / ADMIN: GET BOOKINGS
+# OWNER / ADMIN: GET BOOKINGS (COMMON /bookings & /bookings/owner/all)
 # ---------------------------------------------------------------------------
 
 @router.get("", summary="Get all bookings for owner or admin")
@@ -817,13 +781,11 @@ async def get_bookings_for_owner(
     try:
         query = owner_visible_query()
 
-        # "deleted" records are intentionally hidden from the owner list.
-        if status_filter == "deleted":
-            query["_id"] = {"$exists": False}
-        elif status_filter:
+        if status_filter:
             query["status"] = status_filter
 
         total = await bookings.count_documents(query)
+
         cursor = (
             bookings.find(query)
             .sort("created_at", -1)
@@ -831,7 +793,10 @@ async def get_bookings_for_owner(
             .limit(limit)
         )
 
-        results = [serialize_booking(item) async for item in cursor]
+        results = [
+            serialize_booking(booking)
+            async for booking in cursor
+        ]
 
         return {
             "success": True,
@@ -842,12 +807,14 @@ async def get_bookings_for_owner(
             "total_pages": (total + limit - 1) // limit,
             "bookings": results,
         }
+
     except PyMongoError:
         logger.exception("Database error while fetching owner bookings")
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail="Unable to fetch bookings",
         )
+
     except Exception:
         logger.exception("Unexpected error while fetching owner bookings")
         raise HTTPException(
@@ -857,7 +824,7 @@ async def get_bookings_for_owner(
 
 
 # ---------------------------------------------------------------------------
-# OWNER / ADMIN: SOFT DELETE (HIDE FROM OWNER, KEEP CUSTOMER HISTORY)
+# OWNER / ADMIN: SOFT DELETE BOOKING (HIDDEN FOR OWNER ONLY, VISIBLE TO CUSTOMER)
 # ---------------------------------------------------------------------------
 
 @router.delete("/{booking_id}", summary="Soft delete a booking for owner")
@@ -874,7 +841,10 @@ async def soft_delete_booking(
 
     try:
         booking_object_id = ObjectId(booking_id)
-        existing = await bookings.find_one({"_id": booking_object_id})
+
+        existing = await bookings.find_one({
+            "_id": booking_object_id
+        })
 
         if not existing:
             raise HTTPException(
@@ -882,10 +852,7 @@ async def soft_delete_booking(
                 detail="Booking not found",
             )
 
-        if (
-            existing.get("hidden_for_owner") is True
-            or existing.get("status") == "deleted"
-        ):
+        if existing.get("hidden_for_owner") is True or existing.get("status") == "deleted":
             raise HTTPException(
                 status_code=status.HTTP_409_CONFLICT,
                 detail="Booking is already deleted",
@@ -901,7 +868,6 @@ async def soft_delete_booking(
             {
                 "_id": booking_object_id,
                 "hidden_for_owner": {"$ne": True},
-                "status": current_status,
             },
             {
                 "$set": {
@@ -921,33 +887,22 @@ async def soft_delete_booking(
                 detail="Booking was modified. Please refresh and try again.",
             )
 
-        # If a pending booking was changed to cancelled, tell the customer.
-        if current_status == "pending":
-            customer_id = str(updated.get("customer_id", ""))
-            await notify_safely(
-                recipient_role="customer",
-                title="Booking Cancelled",
-                message=(
-                    "Your pending catering booking was cancelled by the owner."
-                ),
-                customer_id=customer_id,
-                booking_id=booking_id,
-                booking_status="cancelled",
-            )
-
         return {
             "success": True,
             "message": "Booking removed from owner dashboard",
             "booking": serialize_booking(updated),
         }
+
     except HTTPException:
         raise
+
     except PyMongoError:
         logger.exception("Database error while deleting booking")
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail="Unable to delete booking",
         )
+
     except Exception:
         logger.exception("Unexpected error while deleting booking")
         raise HTTPException(
@@ -957,7 +912,7 @@ async def soft_delete_booking(
 
 
 # ---------------------------------------------------------------------------
-# OWNER / ADMIN: GET SINGLE BOOKING
+# OWNER: GET SINGLE BOOKING
 # ---------------------------------------------------------------------------
 
 @router.get("/owner/{booking_id}")
@@ -986,10 +941,12 @@ async def get_owner_booking(
             "success": True,
             "booking": serialize_booking(booking),
         }
+
     except HTTPException:
         raise
+
     except PyMongoError:
-        logger.exception("Database error while fetching owner booking")
+        logger.exception("Database error while fetching booking")
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail="Unable to fetch booking",
@@ -997,7 +954,7 @@ async def get_owner_booking(
 
 
 # ---------------------------------------------------------------------------
-# OWNER / ADMIN: CONFIRM / REJECT / COMPLETE / CANCEL
+# OWNER: CONFIRM / REJECT / COMPLETE / CANCEL
 # ---------------------------------------------------------------------------
 
 @router.patch("/{booking_id}/status")
@@ -1015,6 +972,7 @@ async def update_booking_status(
 
     try:
         booking_object_id = ObjectId(booking_id)
+
         existing = await bookings.find_one(
             owner_visible_query({"_id": booking_object_id})
         )
@@ -1026,12 +984,16 @@ async def update_booking_status(
             )
 
         current_status = existing.get("status", "pending")
+
         allowed_transitions = {
             "pending": {"confirmed", "rejected", "cancelled"},
             "confirmed": {"completed", "cancelled"},
         }
 
-        if data.status not in allowed_transitions.get(current_status, set()):
+        if data.status not in allowed_transitions.get(
+            current_status,
+            set(),
+        ):
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail=(
@@ -1042,22 +1004,15 @@ async def update_booking_status(
 
         now = datetime.now(timezone.utc)
 
-        # Include visibility and current status in the update filter to avoid
-        # changing a booking that was hidden or changed by another request.
         updated = await bookings.find_one_and_update(
             {
                 "_id": booking_object_id,
-                "hidden_for_owner": {"$ne": True},
                 "status": current_status,
             },
             {
                 "$set": {
                     "status": data.status,
-                    "owner_note": (
-                        data.owner_note.strip()
-                        if data.owner_note and data.owner_note.strip()
-                        else None
-                    ),
+                    "owner_note": data.owner_note,
                     "updated_at": now,
                 }
             },
@@ -1079,9 +1034,8 @@ async def update_booking_status(
             recipient_role="customer",
             title=f"Booking {data.status.title()}",
             message=(
-                data.owner_note.strip()
-                if data.owner_note and data.owner_note.strip()
-                else f"Your catering booking has been {data.status}."
+                data.owner_note
+                or f"Your catering booking has been {data.status}."
             ),
             customer_id=customer_id,
             booking_id=booking_id,
@@ -1093,8 +1047,10 @@ async def update_booking_status(
             "message": f"Booking {data.status} successfully",
             "booking": serialize_booking(updated),
         }
+
     except HTTPException:
         raise
+
     except PyMongoError:
         logger.exception("Database error while updating booking status")
         raise HTTPException(
@@ -1120,7 +1076,10 @@ async def get_my_booking(
 
     try:
         booking = await bookings.find_one(
-            booking_query_for_customer(booking_id, customer_id)
+            booking_query_for_customer(
+                booking_id,
+                customer_id,
+            )
         )
 
         if not booking:
@@ -1133,10 +1092,14 @@ async def get_my_booking(
             "success": True,
             "booking": serialize_booking(booking),
         }
+
     except HTTPException:
         raise
+
     except PyMongoError:
-        logger.exception("Database error while fetching customer booking")
+        logger.exception(
+            "Database error while fetching customer booking"
+        )
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail="Unable to fetch booking",
