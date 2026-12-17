@@ -15,6 +15,7 @@ _INITIALIZATION_LOCK = Lock()
 
 DEFAULT_CREDENTIALS_FILENAME = "nivetha-catering-85df2701cf28.json"
 DEFAULT_ANDROID_CHANNEL_ID = "nivetha_catering_alerts"
+DEFAULT_FRONTEND_URL = "https://nivetha-catering.vercel.app"
 EXPECTED_PROJECT_ID = "nivetha-catering"
 
 
@@ -22,6 +23,18 @@ def _token_hint(token: str) -> str:
     """Return a short non-sensitive fingerprint for structured logs."""
     digest = hashlib.sha256(token.encode("utf-8")).hexdigest()[:10]
     return f"tok_{digest}"
+
+
+def _resolve_frontend_base_url() -> str:
+    raw = (os.getenv("FRONTEND_URL") or "").strip().rstrip("/")
+    if raw.startswith("https://"):
+        return raw
+    if raw.startswith("http://"):
+        logger.warning(
+            "FRONTEND_URL uses http:// instead of https://; falling back to %s for WebpushFCMOptions",
+            DEFAULT_FRONTEND_URL,
+        )
+    return DEFAULT_FRONTEND_URL
 
 
 def _resolve_credentials_path() -> Optional[str]:
@@ -189,7 +202,10 @@ def send_fcm_notification(
 
     try:
         if not _init_firebase():
-            logger.warning("fcm_send_skipped reason=firebase_not_initialized token_hint=%s", hint)
+            logger.warning(
+                "fcm_send_skipped reason=firebase_not_initialized token_hint=%s",
+                hint,
+            )
             return None
 
         string_data = {
@@ -198,9 +214,12 @@ def send_fcm_notification(
             if value is not None
         }
 
-        booking_id = string_data.get("booking_id", "")
+        frontend_base = _resolve_frontend_base_url()
+        booking_id = string_data.get("booking_id", "").strip()
         target_link = (
-            f"/bookings/{booking_id}" if booking_id else "/bookings"
+            f"{frontend_base}/bookings/{booking_id}"
+            if booking_id
+            else f"{frontend_base}/bookings"
         )
 
         message = messaging.Message(
@@ -291,5 +310,9 @@ def send_fcm_to_tokens(
         ):
             sent_count += 1
 
-    logger.info("fcm_multicast_summary unique_tokens=%d sent=%d", len(seen_tokens), sent_count)
+    logger.info(
+        "fcm_multicast_summary unique_tokens=%d sent=%d",
+        len(seen_tokens),
+        sent_count,
+    )
     return sent_count
